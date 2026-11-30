@@ -53,7 +53,11 @@ async def test_provider_failure_is_an_honest_refusal(
     async def fail_generation(messages, selection, *, temperature):
         raise error
 
+    async def resolve(*_args, **_kwargs):
+        return SimpleNamespace(config=SimpleNamespace(model_name="control"), source="test")
+
     monkeypatch.setattr(pipeline, "_generate_text", fail_generation)
+    monkeypatch.setattr(pipeline._router, "resolve", resolve)
     authority = _authority()
 
     with pytest.raises(NarrationRefused):

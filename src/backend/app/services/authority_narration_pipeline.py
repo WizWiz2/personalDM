@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Literal
 from uuid import UUID
@@ -34,6 +35,7 @@ from app.services.narration_publication_guard import (
 from app.services.narration_validator import NarrationValidationError, NarrationValidator
 from app.services.role_model_router import ModelRole, RoleModelRouter, RoleModelSelection
 from app.services.script_consistency import consistent_script, foreign_script_intrusions
+from app.services.streaming_validation import StreamingValidation
 from app.services.turn_authority_validator import TurnAuthorityValidator, candidate_sentences
 from app.services.turn_performance import reason_scope
 
@@ -77,6 +79,8 @@ class AuthorityNarrationPipeline:
         self._session = session
         self._router = router
         self._provider = provider or LLMProvider()
+        # Receives the draft's tokens as they stream (StreamingValidation.feed).
+        self._token_sink: Callable[[str], None] | None = None
 
     @property
     def last_telemetry(self) -> dict:
@@ -173,6 +177,8 @@ class AuthorityNarrationPipeline:
                 temperature=temperature,
             ):
                 chunks.append(token)
+                if self._token_sink is not None:
+                    self._token_sink(token)
         except LLMProviderTruncatedError as exc:
             first_telemetry = await self._record_narrator_usage(
                 selection,
@@ -403,6 +409,30 @@ class AuthorityNarrationPipeline:
         ]
 
         try:
+            validation_selection = await self._router.resolve(
+                campaign_id,
+                ModelRole.NARRATION_VALIDATOR,
+                narrator_selection.config,
+            )
+        except LLMProviderError as exc:
+            return await recover(f"validator routing failed: {type(exc).__name__}: {exc}", 0)
+        # Completed sentences of a prose draft are validated while the narrator keeps writing.
+        streaming: StreamingValidation | None = None
+        batch_telemetry: list[dict] = []
+        if validation_selection is not None and authority.beat_owner_id is None:
+            async def validate_batch(batch: str, prefix: str) -> NarrationValidationResult:
+                batch_validator = TurnAuthorityValidator(self._router)
+                with reason_scope("validate_narration"):
+                    result = await (
+                        batch_validator.validate(validation_selection, authority, batch, context_prefix=prefix)
+                        if prefix else batch_validator.validate(validation_selection, authority, batch)
+                    )
+                batch_telemetry.append(batch_validator.telemetry)
+                return result
+
+            streaming = StreamingValidation(validate_batch)
+            self._token_sink = streaming.feed
+        try:
             draft, beat, telemetry = await self._narrate(
                 narrator_messages,
                 narrator_selection,
@@ -410,12 +440,11 @@ class AuthorityNarrationPipeline:
                 temperature=settings.NARRATOR_TEMPERATURE,
             )
         except LLMProviderError as exc:
+            if streaming is not None:
+                streaming.cancel()
             return await recover(f"narrator failed: {type(exc).__name__}: {exc}", 0)
-        validation_selection = await self._router.resolve(
-            campaign_id,
-            ModelRole.NARRATION_VALIDATOR,
-            narrator_selection.config,
-        )
+        finally:
+            self._token_sink = None
         validator_model = validation_selection.config.model_name if validation_selection else None
         run = await audit.start_run(campaign_id, trigger_turn_id, scene_id, draft, validator_model)
 
@@ -493,6 +522,21 @@ class AuthorityNarrationPipeline:
                 rejected_candidates[candidate] = result
             return result
 
+        async def check_draft(candidate: str) -> NarrationValidationResult:
+            """The streamed batch verdicts when they cover exactly this draft, else one whole check."""
+            result = await streaming.finish(candidate) if streaming is not None else None
+            if result is None:
+                return await check_candidate(candidate, 0)
+            await audit.record_attempt(
+                run, attempt_index=0, candidate_text=candidate, result=result,
+                telemetry={**(batch_telemetry[0] if len(batch_telemetry) == 1
+                              else {"validation_batches": batch_telemetry}),
+                           "authority_version": authority.version},
+            )
+            if result.verdict != "pass":
+                rejected_candidates[candidate] = result
+            return result
+
         try:
             beat_failure = self._beat_failure(authority, draft, beat)
             repeats = await self._repeats(campaign_id, draft)
@@ -508,8 +552,10 @@ class AuthorityNarrationPipeline:
             # otherwise-clean candidates lost to a grammatical-subject miss).
             if repeats or intrusions:
                 result = None
+                if streaming is not None:
+                    streaming.cancel()
             else:
-                result = await check_candidate(draft, 0)
+                result = await check_draft(draft)
                 if result.verdict == "pass":
                     if beat_failure:
                         return await accepted(
@@ -598,6 +644,9 @@ class AuthorityNarrationPipeline:
             )
         except NarrationValidationError as exc:
             return await recover(f"authority validator failed: {exc}", last_validation_index, run)
+        finally:
+            if streaming is not None:
+                streaming.cancel()
 
 
 __all__ = ["AuthorityNarrationPipeline", "AuthorityNarrationResult"]

@@ -1,0 +1,154 @@
+"""The narrator streams; completed sentences are validated while it keeps writing (roadmap P1.2)."""
+
+from __future__ import annotations
+
+import asyncio
+from types import SimpleNamespace
+
+import pytest
+
+from app.models.narration_validation import NarrationValidationResult, NarrationViolation
+from app.models.turn import ChatMessage
+from app.services.authority_narration_pipeline import AuthorityNarrationPipeline
+from app.services.streaming_validation import StreamingValidation
+from app.services.turn_authority_validator import TurnAuthorityValidator
+from tests.test_four_bans import _authority
+
+pytestmark = pytest.mark.interagent_contract_enforced
+
+FIRST = "Дежурный приоткрывает тяжёлую дверь фабрики и долго смотрит на гостя сквозь щель. "
+SECOND = "Из темноты коридора тянет холодом, сыростью и машинным маслом, где-то капает вода. "
+THIRD = "Рэт решает уйти."
+
+
+def _pass() -> NarrationValidationResult:
+    return NarrationValidationResult(verdict="pass", violations=[])
+
+
+def _fail(evidence: str) -> NarrationValidationResult:
+    return NarrationValidationResult(verdict="repair_required", violations=[NarrationViolation(
+        violation_type="player_agency", evidence=evidence, correction="Убери решение героя.")])
+
+
+class _Calls:
+    def __init__(self, verdicts=None):
+        self.calls: list[tuple[str, str]] = []
+        self.verdicts = verdicts or {}
+
+    async def __call__(self, batch: str, prefix: str) -> NarrationValidationResult:
+        self.calls.append((batch, prefix))
+        await asyncio.sleep(0)
+        return self.verdicts.get(batch.strip(), _pass())
+
+
+@pytest.mark.asyncio
+async def test_completed_sentences_are_validated_before_the_stream_ends():
+    calls = _Calls({THIRD: _fail(THIRD)})
+    stream = StreamingValidation(calls, batch_chars=80)
+    for token in (FIRST[:30], FIRST[30:], SECOND[:40]):
+        stream.feed(token)
+    await asyncio.sleep(0)
+    assert calls.calls == [(FIRST.strip(), "")]  # dispatched mid-stream, nothing before it
+    for token in (SECOND[40:], THIRD):
+        stream.feed(token)
+    result = await stream.finish(FIRST + SECOND + THIRD)
+    assert [batch for batch, _ in calls.calls] == [FIRST.strip(), SECOND.strip(), THIRD]
+    assert calls.calls[2][1] == (FIRST + SECOND).strip()  # earlier prose is the context prefix
+    assert result.verdict == "repair_required"
+    assert [item.evidence for item in result.violations] == [THIRD]
+
+
+@pytest.mark.asyncio
+async def test_a_short_draft_is_one_whole_validation():
+    calls = _Calls()
+    stream = StreamingValidation(calls, batch_chars=400)
+    for token in (FIRST, SECOND):
+        stream.feed(token)
+    result = await stream.finish(FIRST + SECOND)
+    assert calls.calls == [((FIRST + SECOND).strip(), "")]
+    assert result.verdict == "pass"
+
+
+@pytest.mark.asyncio
+async def test_a_draft_that_is_not_what_was_streamed_is_not_vouched_for():
+    """Truncation recovery merges a continuation the stream never saw: validate it whole instead."""
+    calls = _Calls()
+    stream = StreamingValidation(calls, batch_chars=80)
+    for token in (FIRST, SECOND):
+        stream.feed(token)
+    assert await stream.finish(FIRST + "Совсем другой текст.") is None
+
+
+class _Provider:
+    """Streams the draft; the validator must already be working when the last token is sent."""
+
+    def __init__(self, tokens, seen):
+        self.tokens, self.seen, self.last_telemetry = tokens, seen, {}
+
+    async def generate_stream(self, *_args, **_kwargs):
+        for token in self.tokens:
+            yield token
+            await asyncio.sleep(0)
+        self.seen.append(("stream_end", None))
+
+
+@pytest.mark.asyncio
+async def test_pipeline_publishes_a_draft_checked_batch_by_batch(db_session, monkeypatch):
+    from app.db.repositories.turn_repo import TurnRepository
+    from app.models.campaign import CampaignCreate
+    from app.models.turn import TurnCreate
+    from app.services import streaming_validation
+    from app.services.campaign_service import CampaignService
+
+    campaign = await CampaignService(db_session).create_campaign(CampaignCreate(name="Stream"))
+    user_turn = await TurnRepository(db_session).create(
+        campaign.id, TurnCreate(role="user", content="Стучу в дверь."),
+    )
+    await db_session.commit()
+    seen: list = []
+
+    async def validate(_self, _selection, _authority, candidate_text, **kwargs):
+        seen.append(("validate", candidate_text))
+        return _pass()
+
+    class _Router:
+        async def resolve(self, *args, **kwargs):
+            return SimpleNamespace(config=SimpleNamespace(model_name="control"), source="test")
+
+    monkeypatch.setattr(TurnAuthorityValidator, "validate", validate)
+    monkeypatch.setattr(streaming_validation, "BATCH_CHARS", 80)
+    pipeline = AuthorityNarrationPipeline(db_session, _Router(), provider=_Provider(
+        [FIRST, SECOND, "Дежурный молчит."], seen))
+    result = await pipeline.generate(
+        campaign_id=campaign.id, trigger_turn_id=user_turn.id, scene_id=None,
+        narrator_messages=[ChatMessage(role="system", content="Narrate.")],
+        narrator_selection=SimpleNamespace(config=SimpleNamespace(model_name="narrator"), api_key=None,
+                                           source="test"),
+        authority=_authority(campaign_id=campaign.id, trigger_turn_id=user_turn.id),
+    )
+    assert result.validation_status == "passed"
+    assert result.text.startswith(FIRST.strip())
+    assert seen.index(("validate", FIRST.strip())) < seen.index(("stream_end", None))
+    assert [entry for entry in seen if entry[0] == "validate"] == [
+        ("validate", FIRST.strip()), ("validate", SECOND.strip()), ("validate", "Дежурный молчит."),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_validator_routing_failure_before_the_stream_is_an_honest_refusal(db_session):
+    """The validator is routed before the narrator streams; an auth failure there refuses honestly."""
+    from app.providers.llm_provider import LLMProviderAuthenticationError
+    from app.services.authority_narration_pipeline import NarrationRefused
+
+    class _Router:
+        async def resolve(self, *args, **kwargs):
+            raise LLMProviderAuthenticationError("token expired")
+
+    authority = _authority()
+    with pytest.raises(NarrationRefused):
+        await AuthorityNarrationPipeline(db_session, _Router(), provider=_Provider([FIRST], [])).generate(
+            campaign_id=authority.campaign_id, trigger_turn_id=authority.trigger_turn_id, scene_id=None,
+            narrator_messages=[ChatMessage(role="system", content="Narrate.")],
+            narrator_selection=SimpleNamespace(config=SimpleNamespace(model_name="narrator"), api_key=None),
+            authority=authority,
+        )
