@@ -212,11 +212,14 @@ Do not flag them for wording alone. Leave both lists empty when neither issue ap
         selection: RoleModelSelection,
         authority: TurnAuthority,
         candidate_text: str,
+        context_prefix: str = "",
     ) -> NarrationValidationResult:
+        """``context_prefix`` is prose already verified and shown to the player: it is context for
+        judging ``candidate_text``, never re-judged, and only the candidate's sentences are anchored."""
         role = ModelRole.NARRATION_VALIDATOR.value
         self._response_retries = 0
         try:
-            result = await self._validate(selection, authority, candidate_text)
+            result = await self._validate(selection, authority, candidate_text, context_prefix)
         except NarrationValidationError as exc:
             record_decision("validate", "error", {"error": str(exc)[:500]}, role=role)
             raise
@@ -228,6 +231,7 @@ Do not flag them for wording alone. Leave both lists empty when neither issue ap
         selection: RoleModelSelection,
         authority: TurnAuthority,
         candidate_text: str,
+        context_prefix: str = "",
     ) -> NarrationValidationResult:
         if not candidate_text.strip():
             raise NarrationValidationError("Narrator returned empty prose")
@@ -238,6 +242,10 @@ Do not flag them for wording alone. Leave both lists empty when neither issue ap
                 ChatMessage(role="user", content=(
                     "[TURN FACTS]\n"
                     + json.dumps(authority.validator_payload(), ensure_ascii=False, separators=(",", ":"))
+                    + ("\n\n[VERIFIED PREFIX]\n" + context_prefix
+                       + "\n(Already checked and shown to the player: context only. Judge and "
+                         "anchor only the candidate narration that continues it.)"
+                       if context_prefix.strip() else "")
                     + "\n\n[CANDIDATE NARRATION]\n" + candidate_text
                     + "\n\n[SENTENCE ANCHORS]\n"
                     + json.dumps(candidate_sentences(candidate_text), ensure_ascii=False)
@@ -252,14 +260,18 @@ Do not flag them for wording alone. Leave both lists empty when neither issue ap
                 data = wire.model_validate(data).model_dump()
             except (LLMProviderError, ValueError, TypeError) as exc:
                 raise NarrationValidationError(str(exc)) from exc
-        return self._interpret(authority, candidate_text, data)
+        return self._interpret(authority, candidate_text, data, context_prefix)
 
     @staticmethod
-    def _interpret(authority: TurnAuthority, candidate_text: str, data: dict) -> NarrationValidationResult:
+    def _interpret(
+        authority: TurnAuthority, candidate_text: str, data: dict, context_prefix: str = "",
+    ) -> NarrationValidationResult:
         violations = _expand(data, candidate_text, authority)
         result = NarrationValidationResult(verdict="repair_required" if violations else "pass",
                                            violations=violations[:12])
-        result = four_bans_only(result, authority, candidate_text)
+        # Speech spans are read over the whole published text: a quote may open in the prefix.
+        whole = f"{context_prefix} {candidate_text}" if context_prefix.strip() else candidate_text
+        result = four_bans_only(result, authority, whole)
         if not data.get("non_story_sentences"):
             return result
         sentences = candidate_sentences(candidate_text)
