@@ -9,7 +9,7 @@ from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.repositories.event_repo import EventRepository
-from app.db.tables import Event
+from app.db.tables import Entity, Event
 from app.db.truth_engine_table import (
     AssertionSupport,
     EntityMention,
@@ -21,9 +21,11 @@ from app.db.truth_engine_table import (
     TruthEventRecord,
     TruthProjectionState,
     WorldRelationAssertion,
+    WorldThread,
 )
 from app.models.event import EventCreate
 from app.models.truth_engine import (
+    CLOSED_THREAD_STATUSES,
     CanonicalEventCreate,
     CanonicalEventRead,
     SemanticTypeCreate,
@@ -270,6 +272,10 @@ class WorldReducer:
                 await self._remove_relation(record, payload)
             elif effect_type == TruthEffectType.RECORD_MENTION:
                 await self._record_mention(record, payload)
+            elif effect_type == TruthEffectType.OPEN_THREAD:
+                await self._open_thread(record, payload)
+            elif effect_type == TruthEffectType.SET_THREAD_STATUS:
+                await self._set_thread_status(record, payload)
             self._session.add(TruthEffectApplication(effect_id=effect.id))
             applied += 1
 
@@ -315,6 +321,9 @@ class WorldReducer:
             delete(WorldRelationAssertion).where(
                 WorldRelationAssertion.campaign_id == str(campaign_id)
             )
+        )
+        await self._session.execute(
+            delete(WorldThread).where(WorldThread.campaign_id == str(campaign_id))
         )
         await self._session.execute(
             delete(TruthProjectionState).where(
@@ -498,6 +507,56 @@ class WorldReducer:
                 resolver_kind=str(payload.get("resolver_kind") or record.source_kind),
             )
         )
+
+    async def _open_thread(self, record: TruthEventRecord, payload: dict[str, Any]) -> None:
+        thread_id = str(UUID(str(payload["thread_id"])))
+        if await self._session.get(WorldThread, thread_id) is not None:
+            raise ValueError(f"thread already exists: {thread_id}")
+        summary = str(payload.get("summary") or "").strip()
+        if not summary:
+            raise ValueError("open_thread requires summary")
+        related = [str(UUID(str(raw))) for raw in payload.get("related_entity_ids") or []]
+        if related:
+            known = set(
+                (
+                    await self._session.execute(
+                        select(Entity.id).where(
+                            Entity.campaign_id == record.campaign_id, Entity.id.in_(related)
+                        )
+                    )
+                ).scalars().all()
+            )
+            if known != set(related):
+                raise ValueError("open_thread references entities outside this campaign")
+        scene_id = str(UUID(str(payload["scene_id"]))) if payload.get("scene_id") else None
+        self._session.add(
+            WorldThread(
+                id=thread_id,
+                campaign_id=record.campaign_id,
+                scene_id=scene_id,
+                summary=summary,
+                status="open",
+                related_entity_ids_json=_json_dump(related),
+                opened_by_event_id=record.event_id,
+                last_event_id=record.event_id,
+            )
+        )
+        await self._session.flush()
+
+    async def _set_thread_status(self, record: TruthEventRecord, payload: dict[str, Any]) -> None:
+        thread = await self._session.get(WorldThread, str(UUID(str(payload["thread_id"]))))
+        if thread is None or thread.campaign_id != record.campaign_id:
+            raise ValueError("set_thread_status requires an open thread of this campaign")
+        status = str(payload.get("status"))
+        if status not in {"advanced", *CLOSED_THREAD_STATUSES}:
+            raise ValueError(f"invalid thread status transition target: {status}")
+        if thread.status in CLOSED_THREAD_STATUSES:
+            raise ValueError(f"thread is already {thread.status}: {thread.id}")
+        summary = str(payload.get("summary") or "").strip()
+        thread.status = status
+        if summary:
+            thread.summary = summary
+        thread.last_event_id = record.event_id
 
     async def _add_support(self, kind: str, assertion_id: str, event_id: str) -> None:
         exists = (
