@@ -27,6 +27,7 @@ from app.providers.llm_provider import (
 )
 from app.services import provisional_narration
 from app.services.actor_turn_authority_guard import _word_key, segment_actor_response
+from app.services.json_field_stream import JsonStringFieldStream
 from app.services.llm_usage_tracker import record_decision, record_provider_telemetry
 from app.services.narration_meta_guard import leaked_meta_lines
 from app.services.narration_publication_guard import (
@@ -270,6 +271,18 @@ class AuthorityNarrationPipeline:
                   "or routes starting elsewhere. This records knowledge, never movement or permission "
                   "to open a blocked passage."
             ))]
+        if self._token_sink is not None:
+            # The prose field streams to sentence validation while the typed beat is still written;
+            # only the first stream counts, a repair attempt or fallback is checked whole instead.
+            prose_stream = JsonStringFieldStream("prose", self._token_sink)
+            streams: list[int] = []
+
+            def feed_prose(delta: str, stream: int) -> None:
+                streams[:] = streams or [stream]
+                if stream == streams[0]:
+                    prose_stream.feed(delta)
+
+            self._provider.json_delta_sink = feed_prose
         try:
             with reason_scope(diagnostic_reason):
                 narration = wire.model_validate(await self._router.generate_json(
@@ -278,6 +291,8 @@ class AuthorityNarrationPipeline:
                 ))
         except (ValueError, TypeError) as exc:
             raise LLMProviderError(f"granted narration is malformed: {exc}") from exc
+        finally:
+            self._provider.json_delta_sink = None
         return narration.prose.strip(), narration.beat, self.last_telemetry
 
     @staticmethod
@@ -420,7 +435,7 @@ class AuthorityNarrationPipeline:
         # Completed sentences of a prose draft are validated while the narrator keeps writing.
         streaming: StreamingValidation | None = None
         batch_telemetry: list[dict] = []
-        if validation_selection is not None and authority.beat_owner_id is None:
+        if validation_selection is not None:
             async def validate_batch(batch: str, prefix: str) -> NarrationValidationResult:
                 batch_validator = TurnAuthorityValidator(self._router)
                 with reason_scope("validate_narration"):
