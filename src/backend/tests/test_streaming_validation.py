@@ -152,3 +152,66 @@ async def test_validator_routing_failure_before_the_stream_is_an_honest_refusal(
             narrator_selection=SimpleNamespace(config=SimpleNamespace(model_name="narrator"), api_key=None),
             authority=authority,
         )
+
+
+@pytest.mark.asyncio
+async def test_only_the_leading_run_of_passed_batches_is_published():
+    """A later batch passing first publishes nothing; a failed batch stops the prefix there."""
+    published: list[str] = []
+    gate = asyncio.Event()
+
+    async def validate(batch: str, prefix: str) -> NarrationValidationResult:
+        if batch == FIRST.strip():
+            await gate.wait()
+        return _fail(batch) if batch == THIRD else _pass()
+
+    stream = StreamingValidation(validate, batch_chars=80, on_verified=published.append)
+    for token in (FIRST, SECOND):
+        stream.feed(token)
+    await asyncio.sleep(0.01)
+    assert published == []  # the second batch is done, but the first is not
+    gate.set()
+    stream.feed(THIRD)
+    await stream.finish(FIRST + SECOND + THIRD)
+    assert published == [(FIRST + SECOND).strip()]
+
+
+@pytest.mark.asyncio
+async def test_pipeline_exposes_the_verified_prefix_of_its_turn(db_session, monkeypatch):
+    from app.db.repositories.turn_repo import TurnRepository
+    from app.models.campaign import CampaignCreate
+    from app.models.turn import TurnCreate
+    from app.services import provisional_narration, streaming_validation
+    from app.services.campaign_service import CampaignService
+
+    campaign = await CampaignService(db_session).create_campaign(CampaignCreate(name="Prefix"))
+    user_turn = await TurnRepository(db_session).create(
+        campaign.id, TurnCreate(role="user", content="Стучу в дверь."),
+    )
+    await db_session.commit()
+    shown: list = []
+
+    async def validate(_self, _selection, _authority, candidate_text, **kwargs):
+        shown.append(provisional_narration.read(user_turn.id))
+        return _pass()
+
+    class _Router:
+        async def resolve(self, *args, **kwargs):
+            return SimpleNamespace(config=SimpleNamespace(model_name="control"), source="test")
+
+    monkeypatch.setattr(TurnAuthorityValidator, "validate", validate)
+    monkeypatch.setattr(streaming_validation, "BATCH_CHARS", 80)
+    pipeline = AuthorityNarrationPipeline(db_session, _Router(), provider=_Provider(
+        [FIRST, SECOND, "Дежурный молчит."], []))
+    await pipeline.generate(
+        campaign_id=campaign.id, trigger_turn_id=user_turn.id, scene_id=None,
+        narrator_messages=[ChatMessage(role="system", content="Narrate.")],
+        narrator_selection=SimpleNamespace(config=SimpleNamespace(model_name="narrator"), api_key=None,
+                                           source="test"),
+        authority=_authority(campaign_id=campaign.id, trigger_turn_id=user_turn.id),
+    )
+    assert shown[0] is None
+    assert shown[-1] == (FIRST + SECOND).strip()
+    assert provisional_narration.read(user_turn.id) == (FIRST + SECOND + "Дежурный молчит.").strip()
+    provisional_narration.clear(user_turn.id)
+    assert provisional_narration.read(user_turn.id) is None

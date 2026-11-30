@@ -31,12 +31,21 @@ def _last_sentence_end(text: str, start: int) -> int:
 class StreamingValidation:
     """Feed narrator tokens; completed batches are judged concurrently against the prose before them."""
 
-    def __init__(self, validate: ValidateBatch, batch_chars: int | None = None):
+    def __init__(
+        self,
+        validate: ValidateBatch,
+        batch_chars: int | None = None,
+        on_verified: Callable[[str], None] | None = None,
+    ):
+        """``on_verified`` receives the prose up to the end of the leading run of passed batches."""
         self._validate = validate
         self._batch_chars = BATCH_CHARS if batch_chars is None else batch_chars
+        self._on_verified = on_verified
         self._text = ""
         self._dispatched = 0
         self._tasks: list[asyncio.Task] = []
+        self._ends: list[int] = []
+        self._verified = 0
 
     def feed(self, token: str) -> None:
         self._text += token
@@ -48,7 +57,22 @@ class StreamingValidation:
         batch, prefix = self._text[self._dispatched:cut].strip(), self._text[:self._dispatched].strip()
         self._dispatched = cut
         if batch:
-            self._tasks.append(asyncio.ensure_future(self._validate(batch, prefix)))
+            task = asyncio.ensure_future(self._validate(batch, prefix))
+            self._tasks.append(task)
+            self._ends.append(cut)
+            task.add_done_callback(self._advance)
+
+    def _advance(self, _done: asyncio.Task) -> None:
+        verified = self._verified
+        while verified < len(self._tasks):
+            task = self._tasks[verified]
+            if not task.done() or task.cancelled() or task.exception() or task.result().verdict != "pass":
+                break
+            verified += 1
+        if verified > self._verified:
+            self._verified = verified
+            if self._on_verified is not None:
+                self._on_verified(self._text[:self._ends[verified - 1]].strip())
 
     async def finish(self, final_text: str) -> NarrationValidationResult | None:
         """The merged verdict of ``final_text``, or None when it is not the prose that was streamed."""

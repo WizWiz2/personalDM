@@ -26,6 +26,8 @@ class GenerationRunRead(BaseModel):
     phase: GenerationPhase | str | None = None
     created_at: datetime
     updated_at: datetime
+    # Validated narration shown while the turn is still running; never canon.
+    provisional_text: str | None = None
 
     model_config = ConfigDict(from_attributes=True)
 

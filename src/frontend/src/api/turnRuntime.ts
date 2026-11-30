@@ -12,6 +12,8 @@ export interface GenerationRun {
   cancel_requested: boolean
   error: string | null
   phase?: string | null
+  /** Validated narration of the running turn; the published turn replaces it. */
+  provisional_text?: string | null
   created_at: string
   updated_at: string
 }

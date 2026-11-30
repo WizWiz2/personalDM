@@ -16,6 +16,7 @@ from app.db.tables import Turn
 from app.models.jobs import GenerationRunRead
 from app.services.visual_runtime_gate import VisualRuntimeGate
 from app.models.turn import TurnCreate, TurnRead
+from app.services import provisional_narration
 from app.services.base_turn_runner import active_tasks
 from app.services.meta_command_router import MetaCommandRunner, parse_meta_command
 from app.services.turn_runner import TurnRunner
@@ -72,8 +73,12 @@ class DetachedTurnDispatcher:
                 if not latest:
                     return None
                 run = latest[0]
-                if run.status != "running" or cls._has_live_task(campaign_id):
+                if run.status != "running":
                     return run
+                if cls._has_live_task(campaign_id):
+                    return run.model_copy(update={
+                        "provisional_text": provisional_narration.read(run.user_turn_id),
+                    })
                 from app.db.tables import GenerationRun
                 from app.services.generation_startup_recovery import _recover_run
 
@@ -236,6 +241,8 @@ class DetachedTurnDispatcher:
                 status="failed",
                 error=str(exc)[:4000],
             )
+        finally:
+            provisional_narration.clear(user_turn_id)
 
     @staticmethod
     async def _finish_meta_run(

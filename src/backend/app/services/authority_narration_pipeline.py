@@ -25,6 +25,7 @@ from app.providers.llm_provider import (
     LLMProviderError,
     LLMProviderTruncatedError,
 )
+from app.services import provisional_narration
 from app.services.actor_turn_authority_guard import _word_key, segment_actor_response
 from app.services.llm_usage_tracker import record_decision, record_provider_telemetry
 from app.services.narration_meta_guard import leaked_meta_lines
@@ -430,7 +431,12 @@ class AuthorityNarrationPipeline:
                 batch_telemetry.append(batch_validator.telemetry)
                 return result
 
-            streaming = StreamingValidation(validate_batch)
+            def show_verified(prefix: str) -> None:
+                # Decoder noise and model notes are caught on the whole draft later; never show them.
+                if not (foreign_script_intrusions(prefix, script_references) or leaked_meta_lines(prefix)):
+                    provisional_narration.publish(trigger_turn_id, prefix)
+
+            streaming = StreamingValidation(validate_batch, on_verified=show_verified)
             self._token_sink = streaming.feed
         try:
             draft, beat, telemetry = await self._narrate(
