@@ -47,6 +47,11 @@ class StreamingValidation:
         self._ends: list[int] = []
         self._verified = 0
 
+    @property
+    def text(self) -> str:
+        """The prose streamed so far."""
+        return self._text
+
     def feed(self, token: str) -> None:
         self._text += token
         cut = _last_sentence_end(self._text, self._dispatched)
