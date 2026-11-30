@@ -400,10 +400,10 @@ async def test_single_anchored_repair_preserves_other_sentences_and_revalidates(
     async def generate_text(messages, selection, *, temperature):
         return draft, {}
 
-    async def validate(self, selection, authority, candidate_text):
-        if candidate_text == expected:
+    async def validate(self, selection, authority, candidate_text, context_prefix=""):
+        if (candidate_text, context_prefix) == (replacement, head):  # the rest already passed
             return NarrationValidationResult(verdict="pass")
-        assert candidate_text == draft
+        assert (candidate_text, context_prefix) == (draft, "")
         return NarrationValidationResult(verdict="repair_required", violations=[{
             "violation_type": "player_agency", "evidence": rejected, "correction": "Оставить выбор игроку.",
         }])

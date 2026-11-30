@@ -97,7 +97,9 @@ async def test_failed_run_persists_violations_repairs_and_final_reason(db_sessio
             {"model": "test", "model_role": selection.role.value, "status": "completed"}
         )
         if issubclass(kwargs.get("response_model") or object, NarrationFindings):
-            return {"violations": [{"violation_type": "player_agency", "sentence": "S1"}]}
+            # The repaired sentence is checked alone after the verified prefix: it is S0 there.
+            alone = any("[VERIFIED PREFIX]" in message.content for message in messages)
+            return {"violations": [{"violation_type": "player_agency", "sentence": "S0" if alone else "S1"}]}
         if kwargs.get("response_model") is NarrationSentenceRepair:
             return {"replacement": "Ты всё равно решаешь уйти."}
         raise AssertionError(f"unexpected control call {kwargs.get('response_model')}")

@@ -328,15 +328,22 @@ class AuthorityNarrationPipeline:
         authority: TurnAuthority,
         candidate: str,
         attempt_index: int,
+        span: tuple[int, int] | None = None,
     ) -> NarrationValidationResult:
+        """Validates the candidate, or only its ``span`` with the text before it as context."""
+        checked, prefix = (candidate[span[0]:span[1]], candidate[:span[0]].strip()) if span else (candidate, "")
         with reason_scope('validate_after_repair' if attempt_index else 'validate_narration'):
-            result = await validator.validate(selection, authority, candidate)
+            result = await (
+                validator.validate(selection, authority, checked, context_prefix=prefix)
+                if prefix else validator.validate(selection, authority, checked)
+            )
         await audit.record_attempt(
             run,
             attempt_index=attempt_index,
             candidate_text=candidate,
             result=result,
-            telemetry={**validator.telemetry, "authority_version": authority.version},
+            telemetry={**validator.telemetry, "authority_version": authority.version,
+                       **({"validated_span": list(span)} if span else {})},
         )
         return result
 
@@ -531,14 +538,15 @@ class AuthorityNarrationPipeline:
         rejected_candidates: dict[str, NarrationValidationResult] = {}
         last_validation_index = 0
 
-        async def check_candidate(candidate: str, attempt_index: int) -> NarrationValidationResult:
+        async def check_candidate(candidate: str, attempt_index: int,
+                                  span: tuple[int, int] | None = None) -> NarrationValidationResult:
             nonlocal last_validation_index
             last_validation_index = attempt_index
             if candidate in rejected_candidates:
                 record_decision("validate", "previously_rejected",
                                 {"attempt_index": attempt_index}, role=ModelRole.NARRATION_VALIDATOR.value)
                 return rejected_candidates[candidate]
-            result = await self._check(**check, candidate=candidate, attempt_index=attempt_index)
+            result = await self._check(**check, candidate=candidate, attempt_index=attempt_index, span=span)
             if result.verdict != "pass":
                 rejected_candidates[candidate] = result
             return result
@@ -600,6 +608,7 @@ class AuthorityNarrationPipeline:
             prompt = validator.repair_prompt(
                 authority, draft, result, beat_failure, repeats, script_intrusions=intrusions,
             )
+            replaced_span: tuple[int, int] | None = None
             try:
                 if fragment:
                     messages = [*narrator_messages, ChatMessage(role="user", content=(
@@ -615,7 +624,10 @@ class AuthorityNarrationPipeline:
                     replacement = patch.replacement.strip()
                     if not replacement:
                         raise LLMProviderError("Sentence repair returned empty prose")
-                    repaired = draft.replace(fragment, replacement, 1)
+                    start = draft.index(fragment)
+                    repaired = draft[:start] + replacement + draft[start + len(fragment):]
+                    # Every other sentence already passed: only the replacement is checked again.
+                    replaced_span = (start, start + len(replacement))
                     repaired_beat, repair_telemetry = None, self.last_telemetry
                 else:
                     repaired, repaired_beat, repair_telemetry = await self._narrate(
@@ -636,7 +648,7 @@ class AuthorityNarrationPipeline:
             if repeats or repaired_intrusions:
                 repaired_result = None
             else:
-                repaired_result = await check_candidate(repaired, 1)
+                repaired_result = await check_candidate(repaired, 1, replaced_span)
                 if repaired_result.verdict == "pass":
                     if repaired_failure:
                         return await accepted(
