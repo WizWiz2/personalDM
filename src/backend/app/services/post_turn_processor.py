@@ -727,6 +727,11 @@ class PostTurnProcessor:
                 )
 
                 await _ensure_relationship_receipts(self, campaign_id, assistant, user_turn)
+                from app.services.fact_shadow import capture_fact_shadow
+
+                # K1.5: record how the prose pipeline and the typed outcome diverged on this turn.
+                await capture_fact_shadow(self._session, campaign_id, assistant.id)
+                row = await self._session.get(PostTurnJob, str(job_id))
             row.status = "completed"
             row.error = None
             row.locked_at = None
