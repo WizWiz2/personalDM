@@ -13,6 +13,7 @@ from app.models.item_state import (
     RequestedInventoryAction,
 )
 from app.models.turn_authority import (
+    OpenedThread,
     PlannedItemIntroduction,
     PlannedPlaceIntroduction,
     PlannedWorldMove,
@@ -301,6 +302,7 @@ class TurnOutcomeDecision(BaseModel):
     item_property_changes: list[ItemPropertyChange] = Field(default_factory=list, max_length=8)
     world_move: PlannedWorldMove | None = None
     world_thread_closures: list[WorldThreadClosure] = Field(default_factory=list, max_length=12)
+    opened_threads: list[OpenedThread] = Field(default_factory=list, max_length=1)
 
     # These fields constrain narration/external consequences only; they cannot add player actions.
     resolution: TurnResolution = "success"

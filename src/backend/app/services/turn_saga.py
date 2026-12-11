@@ -650,7 +650,7 @@ class TurnSaga:
                 narration.beat, world_frame.participant_ids if world_frame else [],
             )
 
-            if authority.world_move or authority.world_thread_closures:
+            if authority.world_move or authority.world_thread_closures or authority.opened_threads:
                 from app.services.world_initiative_ledger import WorldInitiativeLedger
 
                 # This is the compensating receipt for an autonomous *physical*

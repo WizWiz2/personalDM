@@ -94,11 +94,18 @@ class PlannedWorldMove(BaseModel):
 
 
 class WorldThreadClosure(BaseModel):
-    """A resolved/superseded agenda, bound to its original text and actor by the engine."""
+    """A resolved/superseded agenda. A TE2 thread is bound by ``thread_id``; legacy sources by text."""
     source: str
     actor_id: UUID | None = None
+    thread_id: UUID | None = None
     status: Literal["resolved", "superseded"]
     evidence: str = Field(min_length=1, max_length=1000)
+
+
+class OpenedThread(BaseModel):
+    """A new directorial thread this outcome leaves open. Not a world fact: prose cannot contradict it."""
+    summary: str = Field(min_length=12, max_length=300)
+    related_entity_ids: list[UUID] = Field(default_factory=list, max_length=4)
 
 
 class ExistingNpcArrival(BaseModel):
@@ -153,6 +160,7 @@ class TurnAuthority(BaseModel):
     allowed_new_places: list[PlannedPlaceIntroduction] = Field(default_factory=list)
     world_move: PlannedWorldMove | None = None
     world_thread_closures: list[WorldThreadClosure] = Field(default_factory=list, max_length=12)
+    opened_threads: list[OpenedThread] = Field(default_factory=list, max_length=1)
     allowed_existing_npc_arrivals: list[ExistingNpcArrival] = Field(default_factory=list)
     object_names: list[str] = Field(default_factory=list)
     item_states: list[ItemStateSnapshot] = Field(default_factory=list)
