@@ -2,7 +2,9 @@
 
 ## Status
 
-Proposed and under active experimentation on `feat/truth-engine-2-foundation`. Do not merge this architecture into `main`, and do not enable TE2 semantic writer mode, until deterministic testing and repeated live-model shadow evaluation prove the migration path.
+Accepted (2026-11-30) as the target canon architecture: TE2 is the single source of truth for world state. Legacy `Fact`, canon theses and physical fields on `Character`/`Item` become read projections, migrated domain by domain (see `docs/architecture/perf-and-canon-roadmap.md`, phase K1).
+
+Acceptance does not switch the default. `PDM_TE2_SEMANTIC_MODE=writer` stays gated off until deterministic tests and repeated live-model shadow evaluation of a domain show no unexplained divergence. A domain that has cut over keeps no second writer.
 
 ## Context
 
