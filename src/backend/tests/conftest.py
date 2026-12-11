@@ -1,10 +1,23 @@
 import asyncio
+import atexit
+import os
+import shutil
+import tempfile
+
+# Before any app import: settings, the global engine and the telemetry log resolve their paths
+# at import time. TestClient startup runs migrations and generation recovery on that database,
+# so it must never be the player's library.
+_SUITE_DATA_ROOT = tempfile.mkdtemp(prefix="pdm-tests-")
+os.environ["PDM_DATA_DIR"] = os.path.join(_SUITE_DATA_ROOT, "library")
+atexit.register(shutil.rmtree, _SUITE_DATA_ROOT, ignore_errors=True)
+
 from collections.abc import AsyncIterator
 from unittest.mock import AsyncMock, patch
 
 import pytest
 import pytest_asyncio
 from fastapi.testclient import TestClient
+from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from app.db.engine import Base, get_session
@@ -20,9 +33,6 @@ from app.services.turn_authority_planner import (
 from app.services.turn_authority_validator import TurnAuthorityValidator
 from app.services.turn_intent_pipeline import TurnIntentPlanningPipeline
 from app.services.turn_planner import TurnPlan, TurnPlanner
-
-# Use in-memory SQLite database for testing
-TEST_DATABASE_URL = "sqlite+aiosqlite:///:memory:"
 
 
 @pytest.fixture(scope="session")
@@ -245,12 +255,21 @@ def legacy_test_session_zero_bootstrap(request):
         yield
 
 
+def _concurrent_sqlite(dbapi_connection, _record):
+    # Production concurrency without production FK enforcement, which legacy fixtures predate.
+    cursor = dbapi_connection.cursor()
+    cursor.execute("PRAGMA journal_mode=WAL")
+    cursor.execute("PRAGMA busy_timeout=30000")
+    cursor.close()
+
+
 @pytest_asyncio.fixture(scope="function")
-async def test_engine():
-    engine = create_async_engine(
-        TEST_DATABASE_URL,
-        connect_args={"check_same_thread": False},
-    )
+async def test_engine(tmp_path):
+    # A file, not :memory:. An in-memory database is one connection shared by every session, so
+    # a background job's COMMIT/ROLLBACK lands inside another session's open transaction and
+    # silently drops its rows. Production sessions each own a connection; tests must too.
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'test.db'}")
+    event.listen(engine.sync_engine, "connect", _concurrent_sqlite)
 
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
