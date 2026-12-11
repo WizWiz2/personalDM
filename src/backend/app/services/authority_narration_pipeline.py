@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Literal
 from uuid import UUID
@@ -24,7 +26,9 @@ from app.providers.llm_provider import (
     LLMProviderError,
     LLMProviderTruncatedError,
 )
+from app.services import provisional_narration
 from app.services.actor_turn_authority_guard import _word_key, segment_actor_response
+from app.services.json_field_stream import JsonStringFieldStream
 from app.services.llm_usage_tracker import record_decision, record_provider_telemetry
 from app.services.narration_meta_guard import leaked_meta_lines
 from app.services.narration_publication_guard import (
@@ -34,6 +38,7 @@ from app.services.narration_publication_guard import (
 from app.services.narration_validator import NarrationValidationError, NarrationValidator
 from app.services.role_model_router import ModelRole, RoleModelRouter, RoleModelSelection
 from app.services.script_consistency import consistent_script, foreign_script_intrusions
+from app.services.streaming_validation import StreamingValidation
 from app.services.turn_authority_validator import TurnAuthorityValidator, candidate_sentences
 from app.services.turn_performance import reason_scope
 
@@ -47,6 +52,12 @@ NARROWED_CONTRACT = (
     "Narrate ONLY the confirmed outcomes below, in your own voice and style as this master, "
     "second person, in Russian. Add no new people, objects, places, facts or player actions.\n"
     "CONFIRMED OUTCOMES:\n{contract}"
+)
+
+
+SENTENCE_REPAIR_INSTRUCTION = (
+    "\n\nВерни только замену указанного предложения в поле replacement. "
+    "Остальные предложения движок сохранит дословно."
 )
 
 
@@ -77,6 +88,8 @@ class AuthorityNarrationPipeline:
         self._session = session
         self._router = router
         self._provider = provider or LLMProvider()
+        # Receives the draft's tokens as they stream (StreamingValidation.feed).
+        self._token_sink: Callable[[str], None] | None = None
 
     @property
     def last_telemetry(self) -> dict:
@@ -173,6 +186,8 @@ class AuthorityNarrationPipeline:
                 temperature=temperature,
             ):
                 chunks.append(token)
+                if self._token_sink is not None:
+                    self._token_sink(token)
         except LLMProviderTruncatedError as exc:
             first_telemetry = await self._record_narrator_usage(
                 selection,
@@ -263,6 +278,18 @@ class AuthorityNarrationPipeline:
                   "or routes starting elsewhere. This records knowledge, never movement or permission "
                   "to open a blocked passage."
             ))]
+        if self._token_sink is not None:
+            # The prose field streams to sentence validation while the typed beat is still written;
+            # only the first stream counts, a repair attempt or fallback is checked whole instead.
+            prose_stream = JsonStringFieldStream("prose", self._token_sink)
+            streams: list[int] = []
+
+            def feed_prose(delta: str, stream: int) -> None:
+                streams[:] = streams or [stream]
+                if stream == streams[0]:
+                    prose_stream.feed(delta)
+
+            self._provider.json_delta_sink = feed_prose
         try:
             with reason_scope(diagnostic_reason):
                 narration = wire.model_validate(await self._router.generate_json(
@@ -271,7 +298,24 @@ class AuthorityNarrationPipeline:
                 ))
         except (ValueError, TypeError) as exc:
             raise LLMProviderError(f"granted narration is malformed: {exc}") from exc
+        finally:
+            self._provider.json_delta_sink = None
         return narration.prose.strip(), narration.beat, self.last_telemetry
+
+    @staticmethod
+    def _repairable_fragment(authority: TurnAuthority, text: str, result: NarrationValidationResult | None) -> str:
+        """The one failed sentence a sentence repair may replace, else "".
+
+        Only an exact, unique, complete span; quoted speech and grants go to the full repair,
+        which can adjust the surrounding punctuation and beat.
+        """
+        errors = [item for item in result.violations if item.severity == "error"] if result else []
+        fragment = errors[0].evidence if len(errors) == 1 and authority.beat_owner_id is None else ""
+        if (not fragment or fragment == text or text.count(fragment) != 1
+                or any(mark in fragment for mark in ('«', '»', '"'))
+                or fragment not in candidate_sentences(text).values()):
+            return ""
+        return fragment
 
     @staticmethod
     def _beat_failure(authority: TurnAuthority, prose: str, beat: GrantedBeat | None) -> str | None:
@@ -306,15 +350,22 @@ class AuthorityNarrationPipeline:
         authority: TurnAuthority,
         candidate: str,
         attempt_index: int,
+        span: tuple[int, int] | None = None,
     ) -> NarrationValidationResult:
+        """Validates the candidate, or only its ``span`` with the text before it as context."""
+        checked, prefix = (candidate[span[0]:span[1]], candidate[:span[0]].strip()) if span else (candidate, "")
         with reason_scope('validate_after_repair' if attempt_index else 'validate_narration'):
-            result = await validator.validate(selection, authority, candidate)
+            result = await (
+                validator.validate(selection, authority, checked, context_prefix=prefix)
+                if prefix else validator.validate(selection, authority, checked)
+            )
         await audit.record_attempt(
             run,
             attempt_index=attempt_index,
             candidate_text=candidate,
             result=result,
-            telemetry={**validator.telemetry, "authority_version": authority.version},
+            telemetry={**validator.telemetry, "authority_version": authority.version,
+                       **({"validated_span": list(span)} if span else {})},
         )
         return result
 
@@ -403,6 +454,68 @@ class AuthorityNarrationPipeline:
         ]
 
         try:
+            validation_selection = await self._router.resolve(
+                campaign_id,
+                ModelRole.NARRATION_VALIDATOR,
+                narrator_selection.config,
+            )
+        except LLMProviderError as exc:
+            return await recover(f"validator routing failed: {type(exc).__name__}: {exc}", 0)
+        # Completed sentences of a prose draft are validated while the narrator keeps writing.
+        streaming: StreamingValidation | None = None
+        batch_telemetry: list[dict] = []
+        # A sentence that fails mid-stream is repaired and re-judged while the narrator keeps
+        # writing; the result is used only if the finished draft needs exactly that repair.
+        eager: dict[str, asyncio.Task] = {}
+
+        async def repair_early(fragment: str, before: str, partial: str, result: NarrationValidationResult):
+            repair_provider = LLMProvider()  # the narrator's provider is still streaming
+            messages = [*narrator_messages, ChatMessage(role="user", content=(
+                TurnAuthorityValidator.repair_prompt(authority, partial, result) + SENTENCE_REPAIR_INSTRUCTION
+            ))]
+            with reason_scope("repair_narration_sentence"):
+                patch = NarrationSentenceRepair.model_validate(await self._router.generate_json(
+                    repair_provider, narrator_selection, messages,
+                    temperature=settings.NARRATION_REPAIR_TEMPERATURE,
+                    max_tokens=300, response_model=NarrationSentenceRepair,
+                ))
+            replacement = patch.replacement.strip()
+            if not replacement:
+                raise LLMProviderError("Sentence repair returned empty prose")
+            checker = TurnAuthorityValidator(self._router)
+            with reason_scope("validate_after_repair"):
+                recheck = await (
+                    checker.validate(validation_selection, authority, replacement, context_prefix=before)
+                    if before else checker.validate(validation_selection, authority, replacement)
+                )
+            return before, replacement, recheck, dict(repair_provider.last_telemetry or {}), checker.telemetry
+
+        if validation_selection is not None:
+            async def validate_batch(batch: str, prefix: str) -> NarrationValidationResult:
+                batch_validator = TurnAuthorityValidator(self._router)
+                with reason_scope("validate_narration"):
+                    result = await (
+                        batch_validator.validate(validation_selection, authority, batch, context_prefix=prefix)
+                        if prefix else batch_validator.validate(validation_selection, authority, batch)
+                    )
+                batch_telemetry.append(batch_validator.telemetry)
+                if result.verdict != "pass" and not eager:
+                    fragment = self._repairable_fragment(authority, batch, result)
+                    if fragment and streaming.text.count(fragment) == 1:
+                        before = streaming.text[:streaming.text.index(fragment)].strip()
+                        eager[fragment] = asyncio.ensure_future(
+                            repair_early(fragment, before, f"{prefix} {batch}".strip(), result)
+                        )
+                return result
+
+            def show_verified(prefix: str) -> None:
+                # Decoder noise and model notes are caught on the whole draft later; never show them.
+                if not (foreign_script_intrusions(prefix, script_references) or leaked_meta_lines(prefix)):
+                    provisional_narration.publish(trigger_turn_id, prefix)
+
+            streaming = StreamingValidation(validate_batch, on_verified=show_verified)
+            self._token_sink = streaming.feed
+        try:
             draft, beat, telemetry = await self._narrate(
                 narrator_messages,
                 narrator_selection,
@@ -410,12 +523,11 @@ class AuthorityNarrationPipeline:
                 temperature=settings.NARRATOR_TEMPERATURE,
             )
         except LLMProviderError as exc:
+            if streaming is not None:
+                streaming.cancel()
             return await recover(f"narrator failed: {type(exc).__name__}: {exc}", 0)
-        validation_selection = await self._router.resolve(
-            campaign_id,
-            ModelRole.NARRATION_VALIDATOR,
-            narrator_selection.config,
-        )
+        finally:
+            self._token_sink = None
         validator_model = validation_selection.config.model_name if validation_selection else None
         run = await audit.start_run(campaign_id, trigger_turn_id, scene_id, draft, validator_model)
 
@@ -481,14 +593,30 @@ class AuthorityNarrationPipeline:
         rejected_candidates: dict[str, NarrationValidationResult] = {}
         last_validation_index = 0
 
-        async def check_candidate(candidate: str, attempt_index: int) -> NarrationValidationResult:
+        async def check_candidate(candidate: str, attempt_index: int,
+                                  span: tuple[int, int] | None = None) -> NarrationValidationResult:
             nonlocal last_validation_index
             last_validation_index = attempt_index
             if candidate in rejected_candidates:
                 record_decision("validate", "previously_rejected",
                                 {"attempt_index": attempt_index}, role=ModelRole.NARRATION_VALIDATOR.value)
                 return rejected_candidates[candidate]
-            result = await self._check(**check, candidate=candidate, attempt_index=attempt_index)
+            result = await self._check(**check, candidate=candidate, attempt_index=attempt_index, span=span)
+            if result.verdict != "pass":
+                rejected_candidates[candidate] = result
+            return result
+
+        async def check_draft(candidate: str) -> NarrationValidationResult:
+            """The streamed batch verdicts when they cover exactly this draft, else one whole check."""
+            result = await streaming.finish(candidate) if streaming is not None else None
+            if result is None:
+                return await check_candidate(candidate, 0)
+            await audit.record_attempt(
+                run, attempt_index=0, candidate_text=candidate, result=result,
+                telemetry={**(batch_telemetry[0] if len(batch_telemetry) == 1
+                              else {"validation_batches": batch_telemetry}),
+                           "authority_version": authority.version},
+            )
             if result.verdict != "pass":
                 rejected_candidates[candidate] = result
             return result
@@ -508,8 +636,10 @@ class AuthorityNarrationPipeline:
             # otherwise-clean candidates lost to a grammatical-subject miss).
             if repeats or intrusions:
                 result = None
+                if streaming is not None:
+                    streaming.cancel()
             else:
-                result = await check_candidate(draft, 0)
+                result = await check_draft(draft)
                 if result.verdict == "pass":
                     if beat_failure:
                         return await accepted(
@@ -517,27 +647,37 @@ class AuthorityNarrationPipeline:
                         )
                     return await accepted(draft, "passed", 0, beat=beat, validation=result)
 
-            errors = [item for item in result.violations if item.severity == "error"] if result else []
-            fragment = errors[0].evidence if len(errors) == 1 and authority.beat_owner_id is None else ""
-            # Only replace an exact, unique, complete span. Leave quoted speech and grants
-            # to the full repair, which can adjust the surrounding punctuation and beat.
-            if (fragment == draft or draft.count(fragment) != 1
-                    or any(mark in fragment for mark in ('«', '»', '"'))
-                    or fragment not in candidate_sentences(draft).values()):
-                fragment = ""
+            fragment = self._repairable_fragment(authority, draft, result)
+            early = None
+            if fragment and fragment in eager and streaming is not None and streaming.text.strip() == draft:
+                try:
+                    early = await eager.pop(fragment)
+                except (LLMProviderError, ValueError, NarrationValidationError) as exc:
+                    record_decision("repair", "eager_failed", {"error": f"{type(exc).__name__}: {exc}"},
+                                    role=ModelRole.NARRATOR.value)
+                if early is not None and early[0] != draft[:draft.index(fragment)].strip():
+                    early = None
             record_decision(
                 "repair", "requested",
-                {"strategy": "sentence_repair" if fragment else "single_model_repair"},
+                {"strategy": "sentence_repair" if fragment else "single_model_repair",
+                 **({"eager": True} if early is not None else {})},
                 role=ModelRole.NARRATOR.value,
             )
             prompt = validator.repair_prompt(
                 authority, draft, result, beat_failure, repeats, script_intrusions=intrusions,
             )
+            replaced_span: tuple[int, int] | None = None
+            early_result: NarrationValidationResult | None = None
             try:
-                if fragment:
+                if early is not None:
+                    _before, replacement, early_result, repair_telemetry, early_check_telemetry = early
+                    start = draft.index(fragment)
+                    repaired = draft[:start] + replacement + draft[start + len(fragment):]
+                    replaced_span = (start, start + len(replacement))
+                    repaired_beat = None
+                elif fragment:
                     messages = [*narrator_messages, ChatMessage(role="user", content=(
-                        prompt + "\n\nВерни только замену указанного предложения в поле replacement. "
-                        "Остальные предложения движок сохранит дословно."
+                        prompt + SENTENCE_REPAIR_INSTRUCTION
                     ))]
                     with reason_scope("repair_narration_sentence"):
                         patch = NarrationSentenceRepair.model_validate(await self._router.generate_json(
@@ -548,7 +688,10 @@ class AuthorityNarrationPipeline:
                     replacement = patch.replacement.strip()
                     if not replacement:
                         raise LLMProviderError("Sentence repair returned empty prose")
-                    repaired = draft.replace(fragment, replacement, 1)
+                    start = draft.index(fragment)
+                    repaired = draft[:start] + replacement + draft[start + len(fragment):]
+                    # Every other sentence already passed: only the replacement is checked again.
+                    replaced_span = (start, start + len(replacement))
                     repaired_beat, repair_telemetry = None, self.last_telemetry
                 else:
                     repaired, repaired_beat, repair_telemetry = await self._narrate(
@@ -569,7 +712,19 @@ class AuthorityNarrationPipeline:
             if repeats or repaired_intrusions:
                 repaired_result = None
             else:
-                repaired_result = await check_candidate(repaired, 1)
+                if early_result is not None:
+                    # Judged while the narrator was still writing: recorded like any repair check.
+                    repaired_result = early_result
+                    last_validation_index = 1
+                    await audit.record_attempt(
+                        run, attempt_index=1, candidate_text=repaired, result=early_result,
+                        telemetry={**early_check_telemetry, "authority_version": authority.version,
+                                   "validated_span": list(replaced_span), "eager_repair": True},
+                    )
+                    if early_result.verdict != "pass":
+                        rejected_candidates[repaired] = early_result
+                else:
+                    repaired_result = await check_candidate(repaired, 1, replaced_span)
                 if repaired_result.verdict == "pass":
                     if repaired_failure:
                         return await accepted(
@@ -598,6 +753,11 @@ class AuthorityNarrationPipeline:
             )
         except NarrationValidationError as exc:
             return await recover(f"authority validator failed: {exc}", last_validation_index, run)
+        finally:
+            if streaming is not None:
+                streaming.cancel()
+            for task in eager.values():
+                task.cancel()
 
 
 __all__ = ["AuthorityNarrationPipeline", "AuthorityNarrationResult"]

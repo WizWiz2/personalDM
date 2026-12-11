@@ -236,7 +236,7 @@ export function PlayPage() {
   useEffect(() => {
     if (!stickToBottomRef.current) return
     bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
-  }, [turns.length, generation?.status, acceptedTurn?.id])
+  }, [turns.length, generation?.status, generation?.provisional_text, acceptedTurn?.id])
 
   useEffect(() => {
     if (input) window.sessionStorage.setItem(draftKey, input)
@@ -531,6 +531,7 @@ export function PlayPage() {
             })}
             {busy && <article className={`turn dm thinking-turn ${generation?.user_turn_id === acceptedTurn?.id && acceptedTurn?.role === 'meta_user' ? 'meta' : ''}`}>
               <div className="turn-label">Мастер</div>
+              {generation?.provisional_text && <div className="turn-provisional">{generation.provisional_text}</div>}
               <div className="turn-thinking"><span /><span /><span /><em>{generationPhaseLabel[generation?.phase ?? ''] ?? 'обрабатывает ход…'}</em></div>
             </article>}
             <div ref={bottomRef} />

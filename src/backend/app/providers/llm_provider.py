@@ -4,7 +4,7 @@ import json
 import time
 import weakref
 from collections import Counter
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import aclosing, asynccontextmanager, suppress
 from copy import deepcopy
 from typing import Any
@@ -94,6 +94,10 @@ class LLMProvider:
 
     def __init__(self):
         self.last_telemetry: dict[str, Any] = {}
+        # Receives raw structured-answer deltas as (delta, stream number); each new stream (a JSON
+        # repair attempt, a router fallback) gets the next number, so a consumer can stay on one.
+        self.json_delta_sink: Callable[[str, int], None] | None = None
+        self._json_streams = 0
 
     @staticmethod
     def _content_to_text(content: Any) -> str:
@@ -601,6 +605,8 @@ class LLMProvider:
         usage: dict[str, int] = {}
         frames = 0
         completed = False
+        self._json_streams += 1
+        stream_number = self._json_streams
         async for data in self._stream_once(client, url, headers, payload):
             if data.get("_malformed"):
                 continue
@@ -613,6 +619,8 @@ class LLMProvider:
                 delta = data.get("delta")
                 if isinstance(delta, str):
                     parts.append(delta)
+                    if self.json_delta_sink is not None:
+                        self.json_delta_sink(delta, stream_number)
             elif event_type == "response.completed":
                 completed = True
                 usage = self._responses_usage(data) or usage

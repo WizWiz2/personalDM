@@ -53,7 +53,11 @@ async def test_provider_failure_is_an_honest_refusal(
     async def fail_generation(messages, selection, *, temperature):
         raise error
 
+    async def resolve(*_args, **_kwargs):
+        return SimpleNamespace(config=SimpleNamespace(model_name="control"), source="test")
+
     monkeypatch.setattr(pipeline, "_generate_text", fail_generation)
+    monkeypatch.setattr(pipeline._router, "resolve", resolve)
     authority = _authority()
 
     with pytest.raises(NarrationRefused):
@@ -396,10 +400,10 @@ async def test_single_anchored_repair_preserves_other_sentences_and_revalidates(
     async def generate_text(messages, selection, *, temperature):
         return draft, {}
 
-    async def validate(self, selection, authority, candidate_text):
-        if candidate_text == expected:
+    async def validate(self, selection, authority, candidate_text, context_prefix=""):
+        if (candidate_text, context_prefix) == (replacement, head):  # the rest already passed
             return NarrationValidationResult(verdict="pass")
-        assert candidate_text == draft
+        assert (candidate_text, context_prefix) == (draft, "")
         return NarrationValidationResult(verdict="repair_required", violations=[{
             "violation_type": "player_agency", "evidence": rejected, "correction": "Оставить выбор игроку.",
         }])
