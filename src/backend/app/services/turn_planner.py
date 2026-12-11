@@ -10,7 +10,7 @@ from app.config import settings
 from app.models.action_sequence import ActionSequenceExecution
 from app.models.item_state import ItemContentRevelation, ItemPropertyChange
 from app.models.player_intent import ActionResolution, DayPart, DramaticMode, TurnResolution
-from app.models.turn_authority import OpenedThread, PlannedItemIntroduction, WorldThreadClosure
+from app.models.turn_authority import FactClaim, OpenedThread, PlannedItemIntroduction, WorldThreadClosure
 from app.models.turn import ChatMessage
 from app.providers.llm_provider import LLMProvider, LLMProviderError
 from app.services.role_model_router import RoleModelRouter, RoleModelSelection
@@ -207,7 +207,7 @@ class TurnPlan(BaseModel):
     narration_policy: NarrationPolicy = Field(default_factory=NarrationPolicy)
     observable_consequences: list[str] = Field(default_factory=list, max_length=4)
     character_beats: list[str] = Field(default_factory=list, max_length=6)
-    new_fact_candidates: list[str] = Field(default_factory=list, max_length=4)
+    established_facts: list[FactClaim] = Field(default_factory=list, max_length=4)
     world_thread_closures: list[WorldThreadClosure] = Field(default_factory=list, max_length=12)
     opened_threads: list[OpenedThread] = Field(default_factory=list, max_length=1)
     narration_guidance: list[str] = Field(default_factory=list, max_length=6)
@@ -368,7 +368,6 @@ Return only this schema:
   },
   "observable_consequences": ["1-4 concrete current physical/informational/social consequences"],
   "character_beats": ["present NPC reaction functions, not finished prose"],
-  "new_fact_candidates": ["only genuinely new durable facts implied by this turn"],
   "narration_guidance": ["pacing/focus/sensory guidance, no finished prose"]
 }
 """

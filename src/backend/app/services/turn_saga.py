@@ -680,6 +680,13 @@ class TurnSaga:
                 if authority.world_move:
                     context_metadata["approved_world_move"] = authority.world_move.model_dump(mode="json")
 
+            if authority.established_facts:
+                from app.services.outcome_fact_ledger import OutcomeFactLedger
+
+                context_metadata["established_facts"] = await OutcomeFactLedger(self._session).record(
+                    authority, saved_assistant.id,
+                )
+
             if applied_transition and applied_transition.status == "prepared":
                 if not transition_executor or not await transition_executor.mark_applied(
                     applied_transition.transition_id

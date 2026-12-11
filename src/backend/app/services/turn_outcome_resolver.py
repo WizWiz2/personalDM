@@ -38,7 +38,13 @@ from app.models.player_intent import (
     TurnResolution,
 )
 from app.models.turn import ChatMessage
-from app.models.turn_authority import PlannedItemIntroduction, PlannedWorldMove, WorldThreadClosure
+from app.models.turn_authority import (
+    FactClaim,
+    FactSlotDefinition,
+    PlannedItemIntroduction,
+    PlannedWorldMove,
+    WorldThreadClosure,
+)
 from app.providers.llm_provider import LLMProvider, LLMProviderError
 from app.services.action_plan_compiler import MissingDestinationProfile
 from app.services.entity_identity import identity_key
@@ -241,6 +247,13 @@ OPENED THREADS: when this outcome leaves a new unfinished agenda in the world (a
 made, an errand, a threat that now hangs, a question someone will pursue), type at most one in
 opened_threads: a one-sentence summary and the cast IDs it concerns. It is a directorial note for
 later world moves, not a fact. Never reopen a candidate thread; most turns open none ([]).
+ESTABLISHED FACTS: when this outcome makes a durable world state true (someone is now wounded or
+owes the hero, a door is now locked, a rumour is now public, a place now burns), type it in
+established_facts: subject is a cast or place ID, slot is the [FACT SLOTS] key naming that property,
+value is a short literal of the new state. Use slot "new" with new_slot (label, description,
+cardinality) only when no listed slot is that property. A fact is world state, not a plan, mood or
+agenda. Positions of people and custody of items are never facts here: movement and handoffs own
+them. Restating an unchanged fact is not a new fact. Most turns establish none ([]).
 world_initiative_due=true asks for a development while at least one thread remains active. outcome is one concrete observable development.
 Kinds: pressure (a thread tightens), information (news reaches the hero through existing
 communication), deadline (due_phase equals the clock phase; one-shot), npc_action (the
@@ -458,6 +471,19 @@ class OpenedThreadDraft(BaseModel):
     related: list[str] = Field(default_factory=list, max_length=4)
 
 
+class FactClaimDraft(BaseModel):
+    subject: str
+    slot: str
+    new_slot: FactSlotDefinition | None = None
+    value: str = Field(min_length=1, max_length=200)
+
+    @model_validator(mode="after")
+    def new_slot_only_for_new(self):
+        if (self.slot == "new") != (self.new_slot is not None):
+            raise ValueError('new_slot is required for slot "new" and forbidden otherwise')
+        return self
+
+
 class RequestOutcomeDraft(BaseModel):
     decision: Literal["accepted", "refused", "conditional", "deferred", "unchanged"]
     continuation_of: str | None = None
@@ -487,6 +513,7 @@ class TurnOutcomeDecisionDraft(BaseModel):
     item_property_changes: list[ItemPropertyChange] = Field(default_factory=list, max_length=8)
     world_move: PlannedWorldMove | None = None
     opened_threads: list[OpenedThreadDraft] = Field(default_factory=list, max_length=1)
+    established_facts: list[FactClaimDraft] = Field(default_factory=list, max_length=4)
     resolution: TurnResolution = "success"
     observable_consequences: list[str] = Field(default_factory=list, max_length=4)
     response_speaker_name: str | None = Field(default=None, max_length=120)
@@ -519,6 +546,27 @@ class TurnOutcomeDecisionDraft(BaseModel):
 
 
 @measured_local("schema.outcome")
+def _bound_fact_claims(
+    drafts: list[FactClaimDraft], slots: dict[str, dict], subjects: dict[str, str],
+) -> list[FactClaim]:
+    """Bind catalog keys to TE2 IDs. One claim per (subject, existing slot): the first one stands."""
+    claims, keys = [], set()
+    for draft in drafts:
+        slot = slots.get(draft.slot)
+        key = (draft.subject, draft.slot)
+        if draft.subject not in subjects or (slot is None and draft.new_slot is None) or (slot and key in keys):
+            continue
+        keys.add(key)
+        claims.append(FactClaim(
+            subject_entity_id=UUID(draft.subject), subject_name=subjects[draft.subject],
+            semantic_type_id=UUID(slot["semantic_type_id"]) if slot else None,
+            new_slot=None if slot else draft.new_slot,
+            slot_label=slot["label"] if slot else draft.new_slot.label,
+            value=_compact(draft.value) or draft.value,
+        ))
+    return claims
+
+
 def _outcome_wire_model(
     action_count: int,
     *,
@@ -551,6 +599,7 @@ def _outcome_wire_model(
     thread_sources: dict[str, dict] | None = None,
     review_evidence: str = "",
     recent_request_ids: tuple[str, ...] | None = None,
+    fact_slots: dict[str, dict] | None = None,
 ) -> type[TurnOutcomeDecisionDraft]:
     """Constrain only structural coverage at the model boundary.
 
@@ -838,6 +887,14 @@ def _outcome_wire_model(
                  Field(default_factory=list, max_length=4 if known_cast else 0)),
     )
 
+    # A fact's subject is a registered cast/place ID and its slot a catalog key; nothing is bound by text.
+    fact_subjects = (*(known_cast or {}), *known_places)
+    fact_model = create_model(
+        "BoundFactClaim", __base__=FactClaimDraft,
+        subject=(Literal[fact_subjects] if fact_subjects else str, ...),
+        slot=(Literal[(*(fact_slots or {}), "new")], ...),
+    )
+
     request_type = type(None)
     if bound_response_speaker and recent_request_ids is not None:
         reference = Literal[recent_request_ids] | None if recent_request_ids else type(None)
@@ -870,6 +927,7 @@ def _outcome_wire_model(
         item_property_changes: list[property_model] = Field(default_factory=list, max_length=8 if revelations_allowed else 0)
         item_introductions: list[IndexedItemIntroduction] = Field(default_factory=list, max_length=4)
         opened_threads: list[opened_model] = Field(default_factory=list, max_length=1)
+        established_facts: list[fact_model] = Field(default_factory=list, max_length=4 if fact_subjects else 0)
         response_after_action_index: prerequisite_type = None
         response_revealed_name: Annotated[revealed_name_type, WrapValidator(ignore_unbound_selection)] = None
         response_name_evidence: Annotated[revealed_name_type, WrapValidator(ignore_unbound_selection)] = None
@@ -1398,6 +1456,7 @@ class TurnOutcomeResolver:
         known_cast: dict[str, str] | None = None,
         request_speaker_id: UUID | None = None,
         recent_requests: dict | None = None,
+        fact_slots: dict[str, dict] | None = None,
     ) -> TurnOutcomeDecision:
         policy, momentum = initiative or (InitiativePolicy(), {})
         threads = {thread["thread_id"]: thread for thread in momentum.get("sources", [])
@@ -1494,6 +1553,7 @@ class TurnOutcomeResolver:
                 thread_sources=threads,
                 review_evidence=authoritative_context + "\n" + player_input,
                 recent_request_ids=tuple(recent_requests or ()) if request_speaker_id else None,
+                fact_slots=fact_slots,
             )
             response_contract = {
                 "response_requested": contract.addressed_response_requested,
@@ -1552,6 +1612,9 @@ class TurnOutcomeResolver:
                                 + master_block
                                 + ("\n[KNOWN PLACES]\n" + json.dumps(known_places, ensure_ascii=False)
                                    if known_places else "")
+                                + "\n[FACT SLOTS — keys for established_facts]\n" + json.dumps(
+                                    {key: {k: slot[k] for k in ("label", "description", "cardinality")}
+                                     for key, slot in (fact_slots or {}).items()}, ensure_ascii=False)
                                 + ("\n[KNOWN CAST — identity only, not proof of presence]\n"
                                    + json.dumps(known_cast, ensure_ascii=False)
                                    + "\nUse the existing cast_id for titles, grammatical forms and apparent typos "
@@ -1627,6 +1690,8 @@ class TurnOutcomeResolver:
                 ) for key, review in draft.thread_reviews.model_dump().items()
                   if review["status"] in {"resolved", "superseded"}
                   and not threads[key].get("due_phase")]
+            decision.established_facts = _bound_fact_claims(
+                draft.established_facts, fact_slots or {}, {**(known_places or {}), **(known_cast or {})})
             decision = self._normalize_temporary_identities(decision)
             self.audit.append(
                 {

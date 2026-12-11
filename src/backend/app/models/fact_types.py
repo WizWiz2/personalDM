@@ -46,6 +46,9 @@ FACT_TYPES: dict[str, tuple[Literal["single", "multi"], str]] = {
 }
 
 WRITABLE_FACT_TYPES = tuple(item for item in FACT_TYPE_IDS if item != "legacy_note")
+# Positions and custody change only through typed executors (movement steps, handoffs).
+PHYSICAL_FACT_TYPES = frozenset({"location", "holder"})
+OUTCOME_FACT_TYPES = tuple(item for item in WRITABLE_FACT_TYPES if item not in PHYSICAL_FACT_TYPES)
 
 
 def fact_type_of(predicate: str | None) -> str:

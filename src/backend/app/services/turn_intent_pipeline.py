@@ -19,6 +19,7 @@ from app.models.turn import ChatMessage
 from app.models.turn_authority import PlannedWorldMove
 from app.services.action_plan_compiler import ActionPlanCompiler
 from app.services.entity_identity import exact_identity_matches
+from app.services.outcome_fact_ledger import fact_slot_catalog
 from app.services.master_director import (
     apply_moves_to_narration_guidance,
     apply_moves_to_outcome_decision,
@@ -253,7 +254,9 @@ class TurnIntentPlanningPipeline:
         )
         known_cast = None
         addressee_id = None
+        fact_slots = None
         if isinstance(self._session, AsyncSession):
+            fact_slots = await fact_slot_catalog(self._session, campaign_id)
             cast = [entity for entity in await EntityRepository(self._session).list_by_campaign(
                 campaign_id, entity_type="character",
             ) if entity.status != "inactive"]
@@ -412,6 +415,7 @@ class TurnIntentPlanningPipeline:
                 destination_cast=await self._destination_cast(campaign_id, contract, names),
                 known_places=names,
                 known_cast=known_cast,
+                fact_slots=fact_slots,
                 required_absent=await self._uncast(campaign_id, contract.named_absent_people),
                 **request_scope,
             )
@@ -425,6 +429,7 @@ class TurnIntentPlanningPipeline:
                 contract,
                 force_introduce_contact=True,
                 known_cast=known_cast,
+                fact_slots=fact_slots,
             )
             outcome_owner = "external_resolver_forced_intro"
         missing = await self._compiler.missing_destination_profiles(
@@ -471,6 +476,7 @@ class TurnIntentPlanningPipeline:
                     destination_cast=await self._destination_cast(campaign_id, contract, names),
                     known_places=names,
                     known_cast=known_cast,
+                    fact_slots=fact_slots,
                     required_absent=await self._uncast(campaign_id, contract.named_absent_people),
                     repair_feedback=str(exc) + "\nPrevious decision:\n" + decision.model_dump_json(),
                     **request_scope,

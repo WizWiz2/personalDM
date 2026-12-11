@@ -289,7 +289,7 @@ class TurnAuthorityService:
             if owner_id != str(campaign.player_character_id or "")
             and (owner_id is not None or item_location_id != current_location_id)
         ]
-        # Thread reviews and openings stand only on a sequence that actually executed.
+        # Thread reviews, openings and established facts stand only on a sequence that actually executed.
         thread_changes_hold = bool(plan) and not any(
             step.get("status") in {"blocked", "skipped"}
             for step in (executed_sequence or {}).get("steps", [])
@@ -387,6 +387,7 @@ class TurnAuthorityService:
             action_sequence=executed_sequence,
             world_thread_closures=list(plan.world_thread_closures) if thread_changes_hold else [],
             opened_threads=list(plan.opened_threads) if thread_changes_hold else [],
+            established_facts=list(plan.established_facts) if thread_changes_hold else [],
         )
 
         # The beat grant is the single source of NPC response: the /talk listener, else, when the

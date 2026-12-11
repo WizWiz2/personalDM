@@ -75,7 +75,7 @@ class NarrationPublicationGuard:
             authority.pending_player_choice or authority.allowed_new_npcs
             or authority.allowed_existing_npc_arrivals or authority.allowed_new_items
             or authority.allowed_new_places or authority.world_move or authority.world_thread_closures
-            or authority.opened_threads or authority.inventory_receipts()
+            or authority.opened_threads or authority.established_facts or authority.inventory_receipts()
         )
 
     @classmethod

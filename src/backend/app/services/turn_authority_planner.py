@@ -192,7 +192,6 @@ class CoordinatedTurnPlan(TurnPlan):
             response_ownership_reason="Planner недоступен; response ownership не подтверждён.",
             observable_consequences=[],
             character_beats=[],
-            new_fact_candidates=[],
             narration_guidance=[
                 (
                     "Опиши только то, что можно безопасно наблюдать в текущей сцене, и оставь "

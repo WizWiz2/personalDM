@@ -803,6 +803,7 @@ class ActionPlanCompiler:
             world_move=decision.world_move,
             world_thread_closures=decision.world_thread_closures,
             opened_threads=decision.opened_threads,
+            established_facts=decision.established_facts,
             addressed_response_requested=addressed,
             personal_name_revealed=False,
             identity_reveal_requested=contract.identity_reveal_requested,
@@ -814,7 +815,6 @@ class ActionPlanCompiler:
             observable_consequences=decision.observable_consequences,
             character_beats=decision.character_beats,
             addressed_response=decision.addressed_response,
-            new_fact_candidates=[],
             narration_guidance=decision.narration_guidance,
         )
         if plan.scene_transition.sequence_payload is not None:

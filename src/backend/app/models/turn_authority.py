@@ -108,6 +108,29 @@ class OpenedThread(BaseModel):
     related_entity_ids: list[UUID] = Field(default_factory=list, max_length=4)
 
 
+class FactSlotDefinition(BaseModel):
+    """A world-state slot the campaign catalog does not have yet; it gets a TE2 semantic type ID."""
+    label: str = Field(min_length=2, max_length=120)
+    description: str = Field(min_length=8, max_length=400)
+    cardinality: Literal["single", "multi"] = "single"
+
+
+class FactClaim(BaseModel):
+    """A world fact this outcome establishes. Identity is (subject_entity_id, slot ID), never text."""
+    subject_entity_id: UUID
+    subject_name: str = Field(min_length=1, max_length=255)
+    semantic_type_id: UUID | None = None
+    new_slot: FactSlotDefinition | None = None
+    slot_label: str = Field(min_length=1, max_length=255)
+    value: str = Field(min_length=1, max_length=200)
+
+    @model_validator(mode="after")
+    def one_slot_identity(self):
+        if (self.semantic_type_id is None) == (self.new_slot is None):
+            raise ValueError("a fact claim names exactly one existing slot ID or one new slot")
+        return self
+
+
 class ExistingNpcArrival(BaseModel):
     """A known character that may become present without being recreated as a new entity."""
 
@@ -161,6 +184,7 @@ class TurnAuthority(BaseModel):
     world_move: PlannedWorldMove | None = None
     world_thread_closures: list[WorldThreadClosure] = Field(default_factory=list, max_length=12)
     opened_threads: list[OpenedThread] = Field(default_factory=list, max_length=1)
+    established_facts: list[FactClaim] = Field(default_factory=list, max_length=4)
     allowed_existing_npc_arrivals: list[ExistingNpcArrival] = Field(default_factory=list)
     object_names: list[str] = Field(default_factory=list)
     item_states: list[ItemStateSnapshot] = Field(default_factory=list)
@@ -344,6 +368,10 @@ class TurnAuthority(BaseModel):
             "known_absent_characters": self.known_absent_character_names,
             "present_before_departure": self.present_before_departure,
             "established_state": self.established_state,
+            "established_now": [
+                {"subject": fact.subject_name, "slot": fact.slot_label, "value": fact.value}
+                for fact in self.established_facts
+            ],
             "scene_time": self.scene_time,
             "allowed_new_items": [item.canonical_name for item in self.allowed_new_items],
             "objects_here": self.object_names,
@@ -417,4 +445,4 @@ class TurnAuthority(BaseModel):
         return {key: value for key, value in payload.items() if value not in (None, "", [], {})}
 
 
-__all__ = ["ExistingNpcArrival", "PlannedItemIntroduction", "PlannedNpcIntroduction", "PlannedWorldMove", "TurnAuthority"]
+__all__ = ["ExistingNpcArrival", "FactClaim", "FactSlotDefinition", "PlannedItemIntroduction", "PlannedNpcIntroduction", "PlannedWorldMove", "TurnAuthority"]
