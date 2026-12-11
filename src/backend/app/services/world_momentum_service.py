@@ -17,6 +17,8 @@ from app.db.repositories.campaign_setup_repo import CampaignSetupRepository
 from app.models.session_zero_interview import SessionZeroDeadline
 from app.services.scene_state_service import SceneStateService
 from app.db.scene_state_table import SceneRuntimeState
+from app.db.truth_engine_table import WorldThread
+from app.models.truth_engine import CLOSED_THREAD_STATUSES
 from app.db.tables import (
     Campaign, Character, CharacterGoal, Entity, Event, Scene, SceneParticipant,
     Turn,
@@ -70,6 +72,22 @@ class WorldMomentumService:
                 "actor_location_id": None,
                 "offscreen": False,
                 "due_phase": deadline.due_phase,
+            })
+
+        # Outcome-opened threads: identity is the TE2 id, and their status already says they are open.
+        for thread in (await self._session.execute(
+            select(WorldThread).where(
+                WorldThread.campaign_id == str(campaign_id),
+                WorldThread.status.not_in(CLOSED_THREAD_STATUSES),
+            ).order_by(WorldThread.id)
+        )).scalars():
+            items.append({
+                "source": thread.summary,
+                "actor_id": None,
+                "actor_name": None,
+                "actor_location_id": None,
+                "offscreen": False,
+                "te2_thread_id": thread.id,
             })
 
         theses = await SceneRepository(self._session).list_theses_by_scene(
@@ -160,10 +178,11 @@ class WorldMomentumService:
                 continue
             for record in json.loads(raw):
                 closed.add((record["source"].casefold().strip(), record.get("actor_id")))
-        items = [item for item in items if (item["source"].casefold().strip(), item["actor_id"]) not in closed]
-        # Deduplicate identical source+actor references without reordering.
+        items = [item for item in items if item.get("te2_thread_id")
+                 or (item["source"].casefold().strip(), item["actor_id"]) not in closed]
+        # Deduplicate identical legacy source+actor references without reordering.
         sources = list({
-            (item["source"].casefold(), item["actor_id"]): item
+            item.get("te2_thread_id") or (item["source"].casefold(), item["actor_id"]): item
             for item in items if item["source"].strip()
         }.values())[:self.MAX_THREAD_SOURCES]
         routes: dict[str, list[dict]] = {}

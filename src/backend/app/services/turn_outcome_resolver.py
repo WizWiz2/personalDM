@@ -237,6 +237,10 @@ Mark fulfilled conditions resolved, displaced assumptions superseded, uncertaint
 revoke completed transfers or demand an already heard introduction. The quoted old goal is not
 proof it is still unfulfilled. If you cannot cite an anchor, use uncertain with null evidence.
 A world_move may select only a thread reviewed active with evidence.
+OPENED THREADS: when this outcome leaves a new unfinished agenda in the world (a promise someone
+made, an errand, a threat that now hangs, a question someone will pursue), type at most one in
+opened_threads: a one-sentence summary and the cast IDs it concerns. It is a directorial note for
+later world moves, not a fact. Never reopen a candidate thread; most turns open none ([]).
 world_initiative_due=true asks for a development while at least one thread remains active. outcome is one concrete observable development.
 Kinds: pressure (a thread tightens), information (news reaches the hero through existing
 communication), deadline (due_phase equals the clock phase; one-shot), npc_action (the
@@ -449,6 +453,11 @@ class PlaceIntroductionDraft(BaseModel):
     place: str = Field(description="new_in:<ID of the known place it lies in>")
 
 
+class OpenedThreadDraft(BaseModel):
+    summary: str = Field(min_length=12, max_length=300)
+    related: list[str] = Field(default_factory=list, max_length=4)
+
+
 class RequestOutcomeDraft(BaseModel):
     decision: Literal["accepted", "refused", "conditional", "deferred", "unchanged"]
     continuation_of: str | None = None
@@ -477,6 +486,7 @@ class TurnOutcomeDecisionDraft(BaseModel):
     item_revelations: list[ItemContentRevelation] = Field(default_factory=list, max_length=4)
     item_property_changes: list[ItemPropertyChange] = Field(default_factory=list, max_length=8)
     world_move: PlannedWorldMove | None = None
+    opened_threads: list[OpenedThreadDraft] = Field(default_factory=list, max_length=1)
     resolution: TurnResolution = "success"
     observable_consequences: list[str] = Field(default_factory=list, max_length=4)
     response_speaker_name: str | None = Field(default=None, max_length=120)
@@ -821,6 +831,13 @@ def _outcome_wire_model(
         **{key: (review_model(thread["source"]), ...) for key, thread in thread_sources.items()}
     ) if thread_sources else type(None)
 
+    # A thread concerns registered people by cast ID only; without a catalog it concerns nobody.
+    opened_model = create_model(
+        "BoundOpenedThread", __base__=OpenedThreadDraft,
+        related=(list[Literal[tuple(known_cast)]] if known_cast else list[str],
+                 Field(default_factory=list, max_length=4 if known_cast else 0)),
+    )
+
     request_type = type(None)
     if bound_response_speaker and recent_request_ids is not None:
         reference = Literal[recent_request_ids] | None if recent_request_ids else type(None)
@@ -852,6 +869,7 @@ def _outcome_wire_model(
         item_revelations: list[revelation_model] = Field(default_factory=list, max_length=4 if revelations_allowed else 0)
         item_property_changes: list[property_model] = Field(default_factory=list, max_length=8 if revelations_allowed else 0)
         item_introductions: list[IndexedItemIntroduction] = Field(default_factory=list, max_length=4)
+        opened_threads: list[opened_model] = Field(default_factory=list, max_length=1)
         response_after_action_index: prerequisite_type = None
         response_revealed_name: Annotated[revealed_name_type, WrapValidator(ignore_unbound_selection)] = None
         response_name_evidence: Annotated[revealed_name_type, WrapValidator(ignore_unbound_selection)] = None
@@ -1230,6 +1248,10 @@ def normalize_outcome_draft(
             "world_move": (
                 draft.world_move.model_dump(mode="json") if draft.world_move else None
             ),
+            "opened_threads": [
+                {"summary": _compact(thread.summary), "related_entity_ids": list(dict.fromkeys(thread.related))}
+                for thread in draft.opened_threads
+            ],
             "resolution": draft.resolution,
             "addressed_response": AddressedResponse(
                 speaker_name=response_speaker,
@@ -1601,7 +1623,7 @@ class TurnOutcomeResolver:
                 review_sources = _evidence_sources(authoritative_context + "\n" + player_input)
                 decision.world_thread_closures = [WorldThreadClosure(
                     source=threads[key]["source"], actor_id=threads[key].get("actor_id"),
-                    status=review["status"], evidence=_review_evidence_text(review["evidence"], draft, review_sources)[:1000],
+                    thread_id=threads[key].get("te2_thread_id"), status=review["status"], evidence=_review_evidence_text(review["evidence"], draft, review_sources)[:1000],
                 ) for key, review in draft.thread_reviews.model_dump().items()
                   if review["status"] in {"resolved", "superseded"}
                   and not threads[key].get("due_phase")]

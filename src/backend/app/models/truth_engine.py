@@ -14,6 +14,12 @@ class TruthEffectType(str, Enum):
     ADD_RELATION = "add_relation"
     REMOVE_RELATION = "remove_relation"
     RECORD_MENTION = "record_mention"
+    OPEN_THREAD = "open_thread"
+    SET_THREAD_STATUS = "set_thread_status"
+
+
+ThreadStatus = Literal["open", "advanced", "resolved", "abandoned"]
+CLOSED_THREAD_STATUSES = frozenset({"resolved", "abandoned"})
 
 
 class TruthEventEffectCreate(BaseModel):

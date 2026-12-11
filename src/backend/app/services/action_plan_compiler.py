@@ -802,6 +802,7 @@ class ActionPlanCompiler:
             place_introductions=decision.place_introductions,
             world_move=decision.world_move,
             world_thread_closures=decision.world_thread_closures,
+            opened_threads=decision.opened_threads,
             addressed_response_requested=addressed,
             personal_name_revealed=False,
             identity_reveal_requested=contract.identity_reveal_requested,

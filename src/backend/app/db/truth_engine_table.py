@@ -236,6 +236,33 @@ class TruthEffectApplication(Base):
     applied_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
 
 
+class WorldThread(Base):
+    """Projection of one directorial thread; its lifecycle lives in canonical events.
+
+    A thread is not a claim about the world, so prose cannot contradict it. Identity is the
+    backend-issued id, never its summary text.
+    """
+
+    __tablename__ = "world_threads"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    campaign_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("campaigns.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    scene_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("scenes.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    summary: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, index=True)
+    related_entity_ids_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    opened_by_event_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("events.id", ondelete="RESTRICT"), nullable=False
+    )
+    last_event_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("events.id", ondelete="RESTRICT"), nullable=False
+    )
+
+
 class TruthProjectionState(Base):
     __tablename__ = "truth_projection_state"
 
