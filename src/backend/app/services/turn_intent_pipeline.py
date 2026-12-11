@@ -19,6 +19,7 @@ from app.models.turn import ChatMessage
 from app.models.turn_authority import PlannedWorldMove
 from app.services.action_plan_compiler import ActionPlanCompiler
 from app.services.entity_identity import exact_identity_matches
+from app.services.legacy_fact_migration import migrate_legacy_facts
 from app.services.outcome_fact_ledger import fact_slot_catalog
 from app.services.master_director import (
     apply_moves_to_narration_guidance,
@@ -256,6 +257,7 @@ class TurnIntentPlanningPipeline:
         addressee_id = None
         fact_slots = None
         if isinstance(self._session, AsyncSession):
+            await migrate_legacy_facts(self._session, campaign_id)  # once per campaign
             fact_slots = await fact_slot_catalog(self._session, campaign_id)
             cast = [entity for entity in await EntityRepository(self._session).list_by_campaign(
                 campaign_id, entity_type="character",
