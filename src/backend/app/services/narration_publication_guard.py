@@ -157,9 +157,9 @@ class NarrationPublicationGuard:
         """Plain text of the typed outcome: executed steps, else the resolved consequences."""
         parts: list[str] = []
         for step in authority.executed_steps():
-            if step["action_type"] == "observation" and authority.established_state:
+            if step["action_type"] == "observation" and authority.canon:
                 # Ban 2: a look at something already established shows the canon, not a re-roll.
-                for line in authority.established_state:
+                for line in list(authority.canon_lines().values())[:12]:
                     cls._append_unique(parts, line)
             else:
                 cls._append_unique(parts, step["outcome"])

@@ -121,20 +121,12 @@ def _entity(entity_id, name):
 
 async def _service_fixture(*, target_has_anna: bool, monkeypatch=None):
     if monkeypatch is not None:
-        async def _no_lines(*_args, **_kwargs):
-            return []
+        from app.services.canon_view import CanonView
 
-        async def _no_subjects(*_args, **_kwargs):
-            return []
+        async def _no_canon(*_args, **_kwargs):
+            return CanonView()
 
-        monkeypatch.setattr(
-            "app.services.turn_authority_service.established_state_lines",
-            _no_lines,
-        )
-        monkeypatch.setattr(
-            "app.services.turn_authority_service.established_subjects",
-            _no_subjects,
-        )
+        monkeypatch.setattr("app.services.turn_authority_service.build_canon_view", _no_canon)
     campaign_id = uuid4()
     hero_id = uuid4()
     anna_id = uuid4()

@@ -1,6 +1,4 @@
 
-from app.models.narration_validation import NarrationValidationResult
-from app.services.narration_validator import NarrationValidator
 from app.services.turn_planner import TurnPlan
 
 
@@ -36,48 +34,3 @@ def test_transition_resolution_accepts_materializable_location():
     )
     assert plan.scene_transition.required is True
     assert plan.scene_transition.destination_location == "Гнилой фонарь"
-
-
-def test_confirmed_talk_speaker_cannot_be_rejected_as_absent():
-    result = NarrationValidationResult.model_validate(
-        {
-            "verdict": "repair_required",
-            "summary": "Скорняк отсутствует.",
-            "violations": [
-                {
-                    "violation_type": "absent_character",
-                    "severity": "error",
-                    "evidence": "Скорняк отвечает игроку, хотя его нет в сцене.",
-                    "correction": "Уберите реплику Скорняка.",
-                }
-            ],
-        }
-    )
-
-    protected = NarrationValidator.protect_confirmed_speaker(result, "Скорняк")
-
-    assert protected.verdict == "pass"
-    assert protected.violations == []
-
-
-def test_confirmed_speaker_does_not_hide_other_absent_characters():
-    result = NarrationValidationResult.model_validate(
-        {
-            "verdict": "repair_required",
-            "summary": "В сцену попал отсутствующий персонаж.",
-            "violations": [
-                {
-                    "violation_type": "absent_character",
-                    "severity": "error",
-                    "evidence": "Кассиан внезапно входит в лавку.",
-                    "correction": "Уберите появление Кассиана.",
-                }
-            ],
-        }
-    )
-
-    protected = NarrationValidator.protect_confirmed_speaker(result, "Скорняк")
-
-    assert protected.verdict == "repair_required"
-    assert len(protected.violations) == 1
-    assert "Кассиан" in protected.violations[0].evidence

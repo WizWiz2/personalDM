@@ -21,8 +21,9 @@ from app.services.turn_performance import call_reason, reason_scope
 
 FOUR_BANS = frozenset({"absent_character", "canon_conflict", "player_agency", "invalid_movement"})
 # Prose cannot change the world: movement and item positions are typed upstream and executed by
-# code. The validator judges prose only for the bans prose itself can commit.
-PROSE_BANS = tuple(sorted(FOUR_BANS))
+# code. The validator judges prose only for the bans prose itself can commit. A canon conflict is
+# reported separately and must cite the ref it contradicts: without a ref there is no conflict.
+PROSE_BANS = tuple(sorted(FOUR_BANS - {"canon_conflict"}))
 _CORRECTION = {
     "absent_character": "Убери этого человека из сцены: его нет здесь по фактам хода.",
     "canon_conflict": "Верни это место к установленным фактам хода.",
@@ -66,9 +67,16 @@ def findings_model(authority: TurnAuthority, candidate_text: str) -> type[BaseMo
         who=(Literal[speakers] if speakers else str, ...),
         name=(str, Field(max_length=80, description="The personal name the prose gives them.")),
     )
+    refs = tuple(authority.citable_refs())
+    conflict = create_model(
+        "CanonConflict", __config__=ConfigDict(extra="forbid"),
+        sentence=(Literal[sentences], ...),
+        contradicts=(Literal[refs] if refs else str, ...),
+    )
     return create_model(
         "NarrationFindings", __base__=NarrationFindings,
         violations=(list[found], Field(default_factory=list, max_length=12)),
+        canon_conflicts=(list[conflict], Field(default_factory=list, max_length=12 if refs else 0)),
         non_story_sentences=(list[Literal[sentences]], Field(default_factory=list, max_length=12)),
         **({
             "location_change_claims": (list[Literal[sentences]], Field(default_factory=list, max_length=12)),
@@ -92,6 +100,7 @@ def _expand(data: dict, candidate: str, authority: TurnAuthority) -> list[Narrat
             identity_key(response.revealed_name)
         )
     findings = data.get("violations") or []
+    refs = authority.citable_refs()
     reported_movement = {item["sentence"] for item in findings if item["violation_type"] == "invalid_movement"}
     movement_claims = data.get("location_change_claims") if not authority.has_location_change_authority() else None
     return [
@@ -104,6 +113,10 @@ def _expand(data: dict, candidate: str, authority: TurnAuthority) -> list[Narrat
                            correction=_CORRECTION[item["violation_type"]],
                            known_absent_name=item.get("known_absent_name"))
         for item in findings
+    ] + [
+        NarrationViolation(violation_type="canon_conflict", evidence=sentences[item["sentence"]],
+                           correction=f"Верни к установленному ({item['contradicts']}): {refs[item['contradicts']]}")
+        for item in data.get("canon_conflicts") or []
     ] + [
         NarrationViolation(violation_type="canon_conflict", evidence=sentences[item["sentence"]],
                            correction=f"Не давай имени «{item['name']}»: в фактах он «{item['who']}».")
@@ -169,9 +182,11 @@ The typed facts define positions, custody and movement. Report ONLY these bans:
    quotes. Unnamed, non-speaking background (a crowd, patrons, passers-by) is allowed.
    MENTIONING someone who is not here is allowed: names in dialogue, memories, rumours, elsewhere.
    Set known_absent_name to the exact known_absent_characters entry when it is one, else null.
-2. canon_conflict: prose denies or overwrites an established_state entry, scene_time, revealed
-   document content, or the result of an executed step (a completed step happened, a blocked step
-   did not), or contradicts an item's recorded position or custody.
+2. canon_conflict: prose denies or overwrites a canon entry (F facts, N notes, E facts this turn
+   establishes), scene_time, revealed document content, the result of an executed step (a completed
+   step happened, a blocked step did not), or an item's recorded position or custody. Report each in
+   canon_conflicts with the S anchor and the ref it contradicts (F/N/E, A step, I item, scene_time,
+   request_outcome). What no ref states is not a conflict: new detail is allowed.
    A request_outcome records the addressed NPC's decision, not execution. Preserve its terms;
    an unchanged decision already stood before this turn.
    Registered character_aliases refer to the same cast member. A cast member's identity is a fact too: list in names_given any personal name the
@@ -189,7 +204,7 @@ The typed facts define positions, custody and movement. Report ONLY these bans:
 Present characters may speak, answer, refuse, stay silent, gesture, move within the current place,
 or share opinions, claims and new information. None of that is required. Style, completeness,
 pacing, atmosphere and how a question is answered are not your concern.
-For every violation give only its ban and the S anchor of the sentence committing it.
+For every other violation give only its ban and the S anchor of the sentence committing it.
 Separately, non_story_sentences lists S anchors containing the model's private writing notes,
 references to the generation process, or placeholders delegating the response to another agent.
 Judge whether the sentence is outside the fiction in context. Words, phrases, roles, or

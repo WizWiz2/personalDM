@@ -176,37 +176,6 @@ Rejected candidate:
             failure_reason=failure_reason,
         )
 
-    @staticmethod
-    def protect_confirmed_speaker(
-        result: NarrationValidationResult,
-        confirmed_speaker_name: str | None,
-    ) -> NarrationValidationResult:
-        """Do not let a control-model hallucination overrule deterministic presence."""
-        name = (confirmed_speaker_name or "").strip()
-        if not name:
-            return result
-        needle = name.casefold()
-        filtered = []
-        removed = False
-        for violation in result.violations:
-            text = f"{violation.evidence} {violation.correction}".casefold()
-            if violation.violation_type == "absent_character" and needle in text:
-                removed = True
-                continue
-            filtered.append(violation)
-        if not removed:
-            return result
-        has_errors = any(item.severity == "error" for item in filtered)
-        return NarrationValidationResult(
-            verdict="repair_required" if has_errors else "pass",
-            summary=(
-                result.summary
-                if has_errors
-                else f"Deterministic scene state confirms {name} as the active speaker."
-            ),
-            violations=filtered,
-        )
-
     async def validate(
         self,
         selection: RoleModelSelection,
@@ -265,7 +234,7 @@ Rejected candidate:
                 response_model=NarrationValidationResult,
             )
             result = NarrationValidationResult.model_validate(data)
-            return self.protect_confirmed_speaker(result, confirmed_speaker_name)
+            return result
         except (LLMProviderError, ValueError, TypeError) as exc:
             raise NarrationValidationError(str(exc)) from exc
 

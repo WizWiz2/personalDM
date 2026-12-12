@@ -10,7 +10,7 @@ import pytest
 from app.services.turn_authority_validator import NarrationFindings
 from app.models.narration_validation import GrantedBeat, NarrationValidationResult
 from app.models.turn import ChatMessage
-from app.models.turn_authority import PlannedNpcIntroduction, TurnAuthority
+from app.models.turn_authority import CanonEntry, PlannedNpcIntroduction, TurnAuthority
 from app.services.authority_narration_pipeline import AuthorityNarrationPipeline, NarrationRefused
 from app.services.narration_publication_guard import (
     NarrationPublicationError,
@@ -40,7 +40,7 @@ def _authority(**updates) -> TurnAuthority:
                 temporary_name=True,
             )
         ],
-        established_state=["дверь фабрики — заперта: нет."],
+        canon=[CanonEntry(ref="F1", text="дверь фабрики — заперта: нет.")],
         observable_consequences=["Дежурный приоткрывает дверь."],
     )
     base.update(updates)
@@ -83,7 +83,7 @@ def test_validator_payload_holds_only_typed_four_bans_facts():
     payload = _authority().validator_payload()
     assert payload["present_characters"] == ["Рэт"]
     assert payload["known_absent_characters"] == ["Шептун"]
-    assert payload["established_state"] == ["дверь фабрики — заперта: нет."]
+    assert payload["canon"] == {"F1": "дверь фабрики — заперта: нет."}
     for removed in ("addressed_response", "question_responses", "scene_development", "covers_questions"):
         assert removed not in payload
 

@@ -17,6 +17,7 @@ from app.db.repositories.scene_repo import SceneRepository
 from app.db.repositories.turn_repo import TurnRepository
 from app.db.tables import CharacterGoal, Entity, Item, ProposedChange, Turn
 from app.models.fact_types import predicate_label
+from app.services.canon_view import build_canon_view
 from app.models.turn import ChatMessage, TurnRead
 
 try:
@@ -520,22 +521,29 @@ class ContextCompiler:
                     included_belief_ids.extend(actor_belief_ids)
                     included_layers.append("layer_2_actor")
 
+        scene_entity_ids = {str(item.id) for item in scene_characters} | (
+            {str(scene.location_id)} if scene and getattr(scene, "location_id", None) else set())
+        fact_package, fact_ids = "", []
+        # Legacy rows still say who witnessed what (NPC cards). An NPC knows only public facts:
+        # visibility limits knowledge, not the fact check.
         facts = self._scene_window(
             await self._fact_repo.list_active(
-                campaign_id,
-                visibility="public" if actor_mode else None,
-                scene_id=scene_id,
-            ),
-            scene_id,
-            {str(item.id) for item in scene_characters}
-            | ({str(scene.location_id)} if scene and getattr(scene, "location_id", None) else set()),
+                campaign_id, visibility="public" if actor_mode else None, scene_id=scene_id),
+            scene_id, scene_entity_ids,
         )
-        if facts:
-            fact_package = "[Campaign Facts & History]\n"
-            fact_ids: list[str] = []
-            for fact in facts:
-                fact_package += f"- {fact.subject} {predicate_label(fact.predicate)} {fact.object_value or ''}\n"
-                fact_ids.append(str(fact.id))
+        if actor_mode:
+            if facts:
+                fact_package = "[Campaign Facts & History]\n" + "".join(
+                    f"- {fact.subject} {predicate_label(fact.predicate)} {fact.object_value or ''}\n"
+                    for fact in facts)
+                fact_ids = [str(fact.id) for fact in facts]
+        elif scene_id:
+            # The same CanonView refs the validator cites, so a contradiction names its fact.
+            view = await build_canon_view(self._session, campaign_id, scene_id, scene_entity_ids)
+            if view.entries:
+                fact_package = "[Campaign Facts & History — canon refs]\n" + view.render() + "\n"
+                fact_ids = [str(entry.fact_id) for entry in view.entries if entry.fact_id]
+        if fact_package:
             fact_tokens = count_tokens(fact_package)
             if current_budget_used + fact_tokens < content_budget:
                 packages.append(fact_package)

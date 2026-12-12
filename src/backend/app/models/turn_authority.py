@@ -131,6 +131,15 @@ class FactClaim(BaseModel):
         return self
 
 
+class CanonEntry(BaseModel):
+    """One citable canon line of the turn's CanonView: ``F<n>`` is a TE2 fact, ``N<n>`` a legacy note."""
+    ref: str
+    text: str
+    subject_entity_id: UUID | None = None
+    semantic_type_id: UUID | None = None
+    fact_id: UUID | None = None  # the legacy row behind an N note
+
+
 class ExistingNpcArrival(BaseModel):
     """A known character that may become present without being recreated as a new entity."""
 
@@ -202,8 +211,8 @@ class TurnAuthority(BaseModel):
     dramatic_mode: str = "calm"
     observable_consequences: list[str] = Field(default_factory=list)
     character_beats: list[str] = Field(default_factory=list)
-    established_state: list[str] = Field(default_factory=list)
-    established_subjects: list[str] = Field(default_factory=list)
+    # One CanonView per turn: the planner context, the narrator and the validator see the same refs.
+    canon: list[CanonEntry] = Field(default_factory=list)
     narration_guidance: list[str] = Field(default_factory=list)
     protected_player_decisions: list[str] = Field(default_factory=list)
     pending_player_choice: str | None = None
@@ -288,9 +297,29 @@ class TurnAuthority(BaseModel):
                 for step in (steps if isinstance(steps, list) else [])
                 if isinstance(step, dict)
             ],
-            "established_subjects": self.established_subjects,
+            "canon_refs": [entry.ref for entry in self.canon],
             "observable_consequence_count": len(self.observable_consequences),
         }
+
+    def canon_lines(self) -> dict[str, str]:
+        """Canon facts and notes plus this turn's established facts (``E<n>``)."""
+        return {
+            **{entry.ref: entry.text for entry in self.canon},
+            **{f"E{index}": " — ".join((fact.subject_name, fact.slot_label, fact.value))
+               for index, fact in enumerate(self.established_facts, start=1)},
+        }
+
+    def citable_refs(self) -> dict[str, str]:
+        """Everything a canon_conflict may cite: canon, executed steps, item states, time, request."""
+        refs = self.canon_lines()
+        refs |= {f"A{index}": step["outcome"] or f"{step['action_type']}: {step['status']}"
+                 for index, step in enumerate(self.executed_steps())}
+        refs |= {f"I{index}": state.name for index, state in enumerate(self.item_states)}
+        if self.scene_time:
+            refs["scene_time"] = self.scene_time
+        if self.addressed_response and self.addressed_response.request_outcome:
+            refs["request_outcome"] = self.addressed_response.request_outcome.decision
+        return refs
 
     def executed_steps(self) -> list[dict]:
         """Public view of what the executor did: the only step results prose must not overwrite."""
@@ -367,15 +396,12 @@ class TurnAuthority(BaseModel):
             **({"character_aliases": self.character_aliases} if self.character_aliases else {}),
             "known_absent_characters": self.known_absent_character_names,
             "present_before_departure": self.present_before_departure,
-            "established_state": self.established_state,
-            "established_now": [
-                {"subject": fact.subject_name, "slot": fact.slot_label, "value": fact.value}
-                for fact in self.established_facts
-            ],
+            "canon": self.canon_lines(),
             "scene_time": self.scene_time,
             "allowed_new_items": [item.canonical_name for item in self.allowed_new_items],
             "objects_here": self.object_names,
-            "item_states": [state.model_dump(mode="json") for state in self.item_states],
+            "item_states": [{"ref": f"I{index}", **state.model_dump(mode="json")}
+                            for index, state in enumerate(self.item_states)],
             "inventory_receipts": self.inventory_receipts(),
             "unavailable_items": self.unavailable_item_names,
             **({"request_outcome": {
@@ -386,7 +412,7 @@ class TurnAuthority(BaseModel):
             "approved_world_move": (
                 self.world_move.model_dump(mode="json") if self.world_move else None
             ),
-            "executed_steps": self.executed_steps(),
+            "executed_steps": [{"ref": f"A{index}", **step} for index, step in enumerate(self.executed_steps())],
             "location_change_authorized": self.has_location_change_authority(),
             "scene_disposition": self.scene_disposition,
             "transition_type": self.transition_type,
@@ -445,4 +471,4 @@ class TurnAuthority(BaseModel):
         return {key: value for key, value in payload.items() if value not in (None, "", [], {})}
 
 
-__all__ = ["ExistingNpcArrival", "FactClaim", "FactSlotDefinition", "PlannedItemIntroduction", "PlannedNpcIntroduction", "PlannedWorldMove", "TurnAuthority"]
+__all__ = ["CanonEntry", "ExistingNpcArrival", "FactClaim", "FactSlotDefinition", "PlannedItemIntroduction", "PlannedNpcIntroduction", "PlannedWorldMove", "TurnAuthority"]

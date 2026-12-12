@@ -6,7 +6,7 @@ A missing addressee or a thing-name must not abort the turn or become a person.
 
 from uuid import uuid4
 
-from app.models.turn_authority import TurnAuthority
+from app.models.turn_authority import CanonEntry, TurnAuthority
 from app.services.narration_publication_guard import NarrationPublicationGuard
 
 
@@ -16,9 +16,9 @@ def test_fallback_publishes_only_the_typed_outcome():
         trigger_turn_id=uuid4(),
         player_input="Лира смотрит на колокол.",
         observable_consequences=["Лира касается колокола."],
-        established_state=[
-            "Лира Вереск — рисует: на бумаге.",
-            "ставни открыты да",
+        canon=[
+            CanonEntry(ref="F1", text="Лира Вереск — рисует: на бумаге."),
+            CanonEntry(ref="F2", text="ставни открыты да"),
         ],
         character_beats=[
             "Палка получает прямое обращение и даёт ответ, отказывает, уклоняется или жестом сообщает ответ."

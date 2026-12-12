@@ -202,76 +202,8 @@ async def test_observation_cannot_supersede_a_completed_outcome_fact(db_session:
     assert [fact.object_value for fact in closed] == ["нет"]
 
 
-@pytest.mark.asyncio
-async def test_established_state_comes_only_from_completed_world_steps(db_session: AsyncSession):
-    from app.models.fact import FactCreate
-    from app.services.outcome_fact_authority import established_state_lines
-
-    campaign_id = uuid4()
-    await CampaignRepository(db_session).create(campaign_id, CampaignCreate(name="State"))
-    scene = await SceneRepository(db_session).create(campaign_id, SceneCreate(title="Комната"))
-    user, assistant = await _pair(db_session, campaign_id, scene.id, "Откройте.", "Открыто.")
-    sequence = ActionSequence(
-        campaign_id=str(campaign_id),
-        trigger_turn_id=user.id,
-        source_scene_id=str(scene.id),
-        status="prepared",
-        planned_steps=1,
-        completed_steps=1,
-    )
-    db_session.add(sequence)
-    await db_session.flush()
-    # A whole receipt may include state which is no longer current; only the active slot below
-    # is authoritative. Do not resurrect coffee ownership by replaying the receipt's prose.
-    db_session.add(_step(sequence.id, "service", "Ставни открыты. Кофе пока в руке."))
-    look_user, look_assistant = await _pair(db_session, campaign_id, scene.id, "Опиши.", "Закрыты.")
-    look_sequence = ActionSequence(
-        campaign_id=str(campaign_id),
-        trigger_turn_id=look_user.id,
-        source_scene_id=str(scene.id),
-        status="prepared",
-        planned_steps=1,
-        completed_steps=1,
-    )
-    db_session.add(look_sequence)
-    await db_session.flush()
-    db_session.add(_step(look_sequence.id, "observation", "Осмотр."))
-    await db_session.flush()
-    facts = FactRepository(db_session)
-    from uuid import UUID
-
-    await facts.create(
-        campaign_id,
-        FactCreate(
-            subject="ставни",
-            predicate="открыты",
-            object_value="да",
-            visibility="public",
-            scope="scene",
-            scene_id=scene.id,
-            memory_kind="scene_state",
-            source_turn_id=UUID(assistant.id),
-        ),
-    )
-    await facts.create(
-        campaign_id,
-        FactCreate(
-            subject="свет",
-            predicate="слабый",
-            object_value="да",
-            visibility="public",
-            scope="scene",
-            scene_id=scene.id,
-            memory_kind="scene_state",
-            source_turn_id=UUID(look_assistant.id),
-        ),
-    )
-    lines = await established_state_lines(db_session, campaign_id, scene.id)
-    assert lines == ["ставни — открыты: да."]
-
-
-def test_observation_outcome_does_not_override_established_state():
-    from app.models.turn_authority import TurnAuthority
+def test_observation_outcome_does_not_override_canon():
+    from app.models.turn_authority import CanonEntry, TurnAuthority
     from app.services.narration_publication_guard import NarrationPublicationGuard
 
     lie = "Ставни были плотно закрыты деревянными планками."
@@ -280,7 +212,7 @@ def test_observation_outcome_does_not_override_established_state():
         trigger_turn_id=uuid4(),
         player_input="Опиши ставни.",
         observable_consequences=[lie],
-        established_state=["ставни открыты да"],
+        canon=[CanonEntry(ref="F1", text="ставни открыты да")],
         action_sequence={
             "steps": [
                 {
@@ -296,9 +228,9 @@ def test_observation_outcome_does_not_override_established_state():
     assert "ставни открыты да" in text
 
 
-def test_non_observation_keeps_validated_prose_beside_established_state():
+def test_non_observation_keeps_validated_prose_beside_canon():
     from app.models.narration_validation import NarrationValidationResult
-    from app.models.turn_authority import TurnAuthority
+    from app.models.turn_authority import CanonEntry, TurnAuthority
     from app.services.narration_publication_guard import NarrationPublicationGuard
 
     prose = "Мария и Анна открыли ставни, и в комнату вошел свет."
@@ -308,7 +240,7 @@ def test_non_observation_keeps_validated_prose_beside_established_state():
         player_input="Откройте ставни.",
         resolution="auto_success",
         observable_consequences=["Мария и Анна открыли ставни."],
-        established_state=["ставни открыты да"],
+        canon=[CanonEntry(ref="F1", text="ставни открыты да")],
         action_sequence={
             "steps": [
                 {

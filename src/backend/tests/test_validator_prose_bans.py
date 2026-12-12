@@ -29,12 +29,13 @@ async def test_validator_wire_keeps_four_prose_bans_and_anchored_evidence():
     kwargs = router.generate_json.await_args.kwargs
     schema = kwargs["response_model"].model_json_schema()
     assert set(schema["properties"]) == {
-        "violations", "names_given", "non_story_sentences", "location_change_claims",
+        "violations", "canon_conflicts", "names_given", "non_story_sentences", "location_change_claims",
     }
     assert schema["properties"]["location_change_claims"]["items"]["enum"] == ["S0", "S1"]
     found = schema["$defs"][schema["properties"]["violations"]["items"]["$ref"].split("/")[-1]]
+    # A canon conflict is reported only in canon_conflicts, bound to the ref it contradicts.
     assert set(found["properties"]["violation_type"]["enum"]) == {
-        "absent_character", "canon_conflict", "player_agency", "invalid_movement",
+        "absent_character", "player_agency", "invalid_movement",
     }
     assert result.verdict == "pass"
     # A passing check publishes the prose verbatim: item state is owned by the executor, not certified by prose.

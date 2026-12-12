@@ -449,7 +449,7 @@ class AuthorityNarrationPipeline:
             authority.player_input, *authority.present_character_names,
             *authority.allowed_new_npc_names, *authority.object_names,
             *authority.source_location_path, *authority.target_location_path,
-            *authority.established_state,
+            *authority.canon_lines().values(),
             *(message.content for message in narrator_messages if message.role == "system"),
         ]
 

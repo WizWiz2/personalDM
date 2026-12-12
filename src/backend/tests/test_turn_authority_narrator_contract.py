@@ -51,7 +51,7 @@ def test_narrator_receives_one_typed_authority_without_legacy_plan_contract():
     assert "Дежурный ждёт вопроса" not in system
     assert "What is not forbidden is allowed" in system
     assert "Mentioning anyone else is fine" in system
-    assert "established_state" in system
+    assert "Do not contradict canon" in system
     assert "beyond player_input" in system
     assert "typed trip" in system
     assert "none of it is required" in system

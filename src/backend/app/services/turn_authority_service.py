@@ -14,7 +14,7 @@ from app.db.tables import Entity, Item, Location
 from app.services.entity_identity import identity_key
 from app.services.item_state_authority import load_item_states
 from app.services.scene_state_service import SceneStateService
-from app.services.outcome_fact_authority import established_state_lines, established_subjects
+from app.services.canon_view import build_canon_view
 from app.services.turn_authority_planner import CoordinatedTurnPlan
 from app.services.world_momentum_service import WorldMomentumService
 from app.services.turn_authority_resolvers import (
@@ -423,22 +423,13 @@ class TurnAuthorityService:
         }
         authority = authority.model_copy(update=update)
 
-        lines = await established_state_lines(
-            self._session,
-            campaign_id,
-            effective_scene_id,
-        )
-        subjects = await established_subjects(
-            self._session,
-            campaign_id,
-            effective_scene_id,
-        )
-        slot_update = {}
-        if lines:
-            slot_update["established_state"] = lines
-        if subjects:
-            slot_update["established_subjects"] = subjects
-        if slot_update:
-            authority = authority.model_copy(update=slot_update)
+        if effective_scene_id and callable(getattr(getattr(self, "_session", None), "execute", None)):
+            # Graph focus, not recency: who and what is here, plus what this turn's effects touch.
+            focus = {str(entity_id) for entity_id in getattr(target_state, "participant_ids", None) or []}
+            focus |= {str(item) for item in (current_location_id, campaign.player_character_id) if item}
+            focus |= {str(fact.subject_entity_id) for fact in authority.established_facts}
+            view = await build_canon_view(self._session, campaign_id, effective_scene_id, focus)
+            if view.entries:
+                authority = authority.model_copy(update={"canon": view.entries})
 
         return authority
