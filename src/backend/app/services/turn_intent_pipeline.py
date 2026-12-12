@@ -14,7 +14,7 @@ from app.db.repositories.scene_repo import SceneRepository
 from app.db.scene_location_table import SceneLocationLink
 from app.db.tables import Campaign, Character, Entity, Item, Turn
 from app.models.addressed_response import AddressedResponse
-from app.models.player_intent import PlayerIntentContract, TurnOutcomeDecision
+from app.models.player_intent import ActionOutcomeDecision, PlayerIntentContract, TurnOutcomeDecision
 from app.models.turn import ChatMessage
 from app.models.turn_authority import PlannedWorldMove
 from app.services.action_plan_compiler import ActionPlanCompiler
@@ -29,7 +29,7 @@ from app.services.master_director import (
 )
 from app.services.master_service import MasterService
 from app.services.planning_context import action_reference_catalog
-from app.services.player_intent_interpreter import PlayerIntentInterpreter
+from app.services.player_intent_interpreter import PlayerIntentInterpreter, is_mundane_contract
 from app.services.provider_request_timing import local_span
 from app.services.role_model_router import ModelRole, RoleModelRouter
 from app.services.turn_authority_planner import CoordinatedTurnPlan
@@ -383,6 +383,19 @@ class TurnIntentPlanningPipeline:
                     }[beat.reaction]],
                 )
                 outcome_owner = "combined_dialogue"
+        mundane = self._intent.mundane_result
+        if decision is None and mundane and is_mundane_contract(contract) and not (
+            world_due or momentum.get("automatic_deadline") or director.forced_introduce_contact
+        ):
+            # P2 fast path: the intent call already typed the certain result of one ordinary act.
+            decision = TurnOutcomeDecision(
+                action_outcomes=[ActionOutcomeDecision(
+                    action_index=0, resolution="auto_success", safe_mundane=True,
+                    observable_outcome=mundane.observable_outcome,
+                )],
+                observable_consequences=[mundane.observable_outcome],
+            )
+            outcome_owner = "combined_mundane"
         if decision is None and not world_due:
             decision = await self._compiler.resolve_known_travel(campaign_id, contract)
             if decision is not None:

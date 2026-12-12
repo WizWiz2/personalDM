@@ -621,6 +621,37 @@ class DialogueBeatDraft(BaseModel):
     reaction: Literal["cooperate", "hesitate", "decline"]
 
 
+class MundaneResultDraft(BaseModel):
+    """The certain result of one ordinary act that needs nobody and changes nothing (P2 fast path)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    observable_outcome: str = Field(min_length=4, max_length=400)
+
+
+_MUNDANE_PROMPT = (
+    "\n\nMUNDANE RESULT: when the input is exactly one ordinary act of the controlled character that "
+    "cannot fail, needs nobody else and changes nothing in the world (sitting down, sipping one's own "
+    "drink, a gesture, a pause), also give mundane_result: one sentence of its observable result. "
+    "Use null for anything else: an attempt that could fail, a search or a look for something, an item, "
+    "another person, speech, travel, time passing, or any new fact."
+)
+
+
+def is_mundane_contract(contract: PlayerIntentContract) -> bool:
+    """Exactly one ordinary own act with no item, person, place, time, choice or question in it."""
+    if len(contract.actions) != 1 or contract.addressed_response_requested or contract.time_advance \
+            or contract.pending_player_choice or contract.named_absent_people \
+            or contract.identity_reveal_requested or contract.world_state_question \
+            or contract.npc_request_addressee_id:
+        return False
+    action = contract.actions[0]
+    return (action.action_type in {"interaction", "other"} and action.expected_effect == "ordinary"
+            and action.subject_item_id is None and action.requested_inventory is None
+            and action.requested_actor_id is None and action.item_id is None
+            and not action.destination_location)
+
+
 class PlayerIntentInterpreter:
     """One typed intent call (quote → kind → actor → place), UD syntax, deterministic ID check."""
 
@@ -634,6 +665,7 @@ class PlayerIntentInterpreter:
         self._linguistic_analyzer = linguistic_analyzer or LinguisticIntentAnalyzer()
         self.audit: list[dict] = []
         self.dialogue_beat: DialogueBeatDraft | None = None
+        self.mundane_result: MundaneResultDraft | None = None
 
     @staticmethod
     def _authoritative_context(context_messages: list[ChatMessage]) -> str:
@@ -734,6 +766,7 @@ class PlayerIntentInterpreter:
         dialogue_master: str = "",
     ) -> PlayerIntentContract:
         self.dialogue_beat = None
+        self.mundane_result = None
         references = location_references or {}
         user = (
             "[AUTHORITATIVE CONTEXT]\n"
@@ -753,6 +786,8 @@ class PlayerIntentInterpreter:
                 acts = self._linguistic_analyzer.stated_acts(player_input)
                 if acts:
                     wire = stated_act_wire(wire, acts)
+            wire = create_model("PlayerIntentContractDraft", __base__=wire,
+                                mundane_result=(MundaneResultDraft | None, None))
             dialogue_prompt = ""
             if dialogue_master:
                 controlled_id = _controlled_id(context_messages)
@@ -783,7 +818,7 @@ class PlayerIntentInterpreter:
                     [
                         ChatMessage(
                             role="system",
-                            content=_INTENT_PROMPT + dialogue_prompt
+                            content=_INTENT_PROMPT + _MUNDANE_PROMPT + dialogue_prompt
                             + "\n\n[OUTPUT JSON SCHEMA]\n"
                             + model_schema_json(wire),
                         ),
@@ -809,6 +844,8 @@ class PlayerIntentInterpreter:
             contract = normalize_intent_draft(draft, player_input)
             if dialogue_prompt and data.get("dialogue_beat") is not None:
                 self.dialogue_beat = DialogueBeatDraft.model_validate(data["dialogue_beat"])
+            if data.get("mundane_result") is not None and is_mundane_contract(contract):
+                self.mundane_result = MundaneResultDraft.model_validate(data["mundane_result"])
             self.audit.append(
                 {
                     "phase": "single_pass",
@@ -833,6 +870,8 @@ class PlayerIntentInterpreter:
 __all__ = [
     "PlayerActionIntentDraft",
     "PlayerIntentContractDraft",
+    "MundaneResultDraft",
     "PlayerIntentInterpreter",
+    "is_mundane_contract",
     "normalize_intent_draft",
 ]
