@@ -59,7 +59,7 @@ def mock_llm_and_scribe():
         yield
 
 
-def test_proposed_changes_workflow(client: TestClient, mock_llm_and_scribe):
+def test_managed_turn_creates_no_scribe_proposals(client: TestClient, mock_llm_and_scribe):
     campaign_res = client.post("/api/campaigns", json={"name": "Proposal Campaign"})
     assert campaign_res.status_code == 201
     campaign_id = campaign_res.json()["id"]
@@ -89,20 +89,10 @@ def test_proposed_changes_workflow(client: TestClient, mock_llm_and_scribe):
 
     proposals_res = client.get(f"/api/turns/{assistant_turn_id}/proposals")
     assert proposals_res.status_code == 200
-    proposals = proposals_res.json()
-    assert len(proposals) == 1
-    assert proposals[0]["change_type"] == "fact"
-    assert proposals[0]["status"] == "accepted"
-    assert proposals[0]["resolved_at"] is not None
-
-    # A validated safe Scribe proposal is now committed automatically; the proposal
-    # remains as an audit record rather than waiting for a manual resolve call.
-    facts = client.get(f"/api/campaigns/{campaign_id}/facts").json()
-    assert len(facts) == 1
-    assert facts[0]["subject"] == "Courtyard"
-    assert facts[0]["predicate"] == "is_status"
-    assert facts[0]["object_value"] == "quiet"
-    assert facts[0]["source_turn_id"] == assistant_turn_id
+    # K3: a managed turn is never read back by the Scribe, even when it would
+    # propose a fact. Facts come from the typed outcome only.
+    assert proposals_res.json() == []
+    assert client.get(f"/api/campaigns/{campaign_id}/facts").json() == []
 
     # Scene theses are not represented as Assisted Canon proposals anymore.
     assert client.get(f"/api/scenes/{scene_id}/theses").json() == []

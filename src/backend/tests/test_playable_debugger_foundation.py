@@ -123,7 +123,8 @@ def test_turn_creates_durable_runs_jobs_and_debugger_snapshot(client: TestClient
     assert performance['accounted_ms'] <= performance['total_ms']
     assert performance['phases'][-1]['name'] == 'publication'
     assert snapshot['performance']['summary']['attempts'] == 1
-    assert snapshot["proposals"][0]["payload"]["_canon"]["evidence"]
+    # K3: no Scribe read of a managed turn; whatever is recorded carries its evidence.
+    assert all(p["payload"]["_canon"]["evidence"] for p in snapshot["proposals"])
 
     assistant = next(turn for turn in snapshot["turns"] if turn["role"] == "assistant")
     trace_response = client.get(

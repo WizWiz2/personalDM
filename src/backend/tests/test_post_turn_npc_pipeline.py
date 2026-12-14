@@ -1,5 +1,4 @@
 from unittest.mock import AsyncMock, patch
-from uuid import UUID
 
 import pytest
 from fastapi.testclient import TestClient
@@ -93,7 +92,7 @@ async def role_json(self, provider, selection, messages, **kwargs):
 
 
 @pytest.mark.interagent_contract_enforced
-def test_authority_materializes_npc_before_scribe_resolves_event_participant(
+def test_authority_materializes_npc_without_scribe_inference(
     client: TestClient,
 ):
     campaign_id = client.post(
@@ -161,13 +160,5 @@ def test_authority_materializes_npc_before_scribe_resolves_event_participant(
         BARTENDER_IDENTITY,
     }
 
-    print("DBG", snapshot["proposals"], failed_jobs if "failed_jobs" in dir() else "")
-    event_proposal = next(
-        proposal
-        for proposal in snapshot["proposals"]
-        if proposal["change_type"] == "event"
-    )
-    participant_ids = event_proposal["payload"]["participant_ids"]
-    assert len(participant_ids) == 1
-    UUID(participant_ids[0])  # ProposalPresenceResolver replaced the model-authored role with ID.
-    assert event_proposal["payload"]["location_id"] == tavern["id"]
+    # K3: the Scribe no longer reads managed prose, so no event is inferred from it.
+    assert not any(p["change_type"] == "event" for p in snapshot["proposals"])

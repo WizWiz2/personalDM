@@ -74,7 +74,6 @@ def test_cold_cli_and_fastapi_install_identical_runtime() -> None:
     assert cli_manifest["installed"] is True
     assert cli_manifest["guards"] == [
         "actor_memory_observability",
-        "narrator_memory_audit",
         "systemless_authority",
         "narrator_quality_recovery",
         "session_zero_finalize",
@@ -86,7 +85,6 @@ def test_cold_cli_and_fastapi_install_identical_runtime() -> None:
         "performance_telemetry",
         "quality_stabilization",
         "player_quote_provenance",
-        "truth_engine_relationship_receipts",
     ]
     assert cli_manifest["planning_architecture"] == "frozen_player_intent_v1"
     assert cli_manifest["context_pipeline"] == [
@@ -135,10 +133,9 @@ def test_cold_cli_and_fastapi_install_identical_runtime() -> None:
         "addressed_response": "player_intent_ir",
         "npc_introduction_semantics": "outcome_resolver",
         "location_profile": "scoped_new_destination_enrichment",
-        "relationship_receipt_resolution": "machine_receipt_undo_safe_projection",
+        "relationship_changes": "typed_outcome_relationship_changes",
         "empty_turn_fallback": "forbidden_fail_closed",
-        "narrator_memory_attribution": "independent_segment_audit",
-        "plot_fact_recovery": "evidence_grounded_second_pass",
+        "managed_turn_memory": "typed_outcome_only_no_scribe",
         "requires_check": "structurally_forbidden",
     }
     assert cli_manifest["turn_stream"].endswith("TurnRunner.run_turn_stream")

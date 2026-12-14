@@ -527,13 +527,10 @@ class PostTurnProcessor:
                     )
                     scribe = MemoryScribe(self._session, structured_receipts=receipts)
                     if managed:
-                        proposals = await scribe.extract_proposals(
-                            campaign_id=campaign_id,
-                            scene_id=assistant.scene_id,
-                            user_content=user_turn.content,
-                            assistant_content=record,
-                            player_character_id=campaign.player_character_id if campaign else None,
-                        )
+                        # K3: the typed outcome already wrote this turn's facts, threads,
+                        # relationships and witnessed knowledge at publish. Nothing is read
+                        # back from the record or the prose.
+                        proposals = []
                     elif (
                         assistant.acting_character_id is not None
                         and campaign is not None
@@ -718,20 +715,9 @@ class PostTurnProcessor:
             else:
                 raise ValueError(f"Unknown post-turn job type: {row.job_type}")
 
-            # Receipt-derived canon is part of the job, not work after its terminal status.
+            # Typed memory was written at publish; the job only finishes here.
             # Consumers may read the world immediately once they observe completion.
             row = await self._session.get(PostTurnJob, str(job_id))
-            if row.job_type == "memory_scribe" and self._authority_managed(assistant):
-                from app.services.post_turn_structured_receipt_guard import (
-                    _ensure_relationship_receipts,
-                )
-
-                await _ensure_relationship_receipts(self, campaign_id, assistant, user_turn)
-                from app.services.fact_shadow import capture_fact_shadow
-
-                # K1.5: record how the prose pipeline and the typed outcome diverged on this turn.
-                await capture_fact_shadow(self._session, campaign_id, assistant.id)
-                row = await self._session.get(PostTurnJob, str(job_id))
             row.status = "completed"
             row.error = None
             row.locked_at = None

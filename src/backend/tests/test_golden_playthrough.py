@@ -472,22 +472,11 @@ async def test_golden_playthrough_preserves_agency_space_and_memory(
     narrative_history = client.get(f"/api/campaigns/{campaign_id}/turns?channel=narrative").json()
     intro_assistant_id = narrative_history[-1]["id"]
     proposals = client.get(f"/api/turns/{intro_assistant_id}/proposals").json()
-    gaze = next(
-        proposal
-        for proposal in proposals
-        if proposal["change_type"] == "narrative_detail"
-        and "взгляд" in proposal["payload"].get("text", "").casefold()
-    )
-    assert gaze["status"] == "accepted"
+    # K3: a managed turn's memory comes from the typed outcome only. A glance the prose
+    # describes is decoration: no fact, no narrative detail is read back from it.
     assert not any(
-        proposal["change_type"] == "fact"
-        and "взгляд" in json.dumps(proposal["payload"], ensure_ascii=False).casefold()
+        "взгляд" in json.dumps(proposal["payload"], ensure_ascii=False).casefold()
         for proposal in proposals
-    )
-
-    memory_before = client.get(f"/api/campaigns/{campaign_id}/memory-ops").json()
-    assert any(
-        "взгляд" in detail["text"].casefold() for detail in memory_before["narrative_details"]
     )
     facts = client.get(f"/api/campaigns/{campaign_id}/facts").json()
     assert not any("взгляд" in fact["predicate"].casefold() for fact in facts)
@@ -667,9 +656,3 @@ async def test_golden_playthrough_preserves_agency_space_and_memory(
     assert all("/DM" not in turn["content"] for turn in narrative_history)
     assert all(META_TEXT not in turn["content"] for turn in narrative_history)
 
-    expired = client.get(f"/api/campaigns/{campaign_id}/memory-ops").json()
-    old_gaze = next(
-        detail for detail in expired["narrative_details"] if "взгляд" in detail["text"].casefold()
-    )
-    assert old_gaze["expired_candidate"] is True
-    assert old_gaze["expiry_reason"] == "scene_closed"
