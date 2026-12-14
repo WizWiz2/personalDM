@@ -17,7 +17,8 @@ from app.db.repositories.campaign_setup_repo import CampaignSetupRepository
 from app.models.session_zero_interview import SessionZeroDeadline
 from app.services.scene_state_service import SceneStateService
 from app.db.scene_state_table import SceneRuntimeState
-from app.db.truth_engine_table import WorldThread
+from app.db.truth_engine_table import TruthEventRecord, WorldThread
+from app.services.legacy_thesis_migration import LEGACY_THREAD_KEY_PREFIX, MIGRATION_KEY as LEGACY_THESIS_MIGRATION_KEY
 from app.models.truth_engine import CLOSED_THREAD_STATUSES
 from app.db.tables import (
     Campaign, Character, CharacterGoal, Entity, Event, Scene, SceneParticipant,
@@ -74,11 +75,18 @@ class WorldMomentumService:
                 "due_phase": deadline.due_phase,
             })
 
-        # Outcome-opened threads: identity is the TE2 id, and their status already says they are open.
+        # TE2 threads: identity is the id, and their status already says they are open. A thread
+        # migrated from a scene note stays an agenda of its scene, as the note was.
+        legacy = select(TruthEventRecord.event_id).where(
+            TruthEventRecord.campaign_id == str(campaign_id),
+            or_(TruthEventRecord.event_key.like(f"{LEGACY_THREAD_KEY_PREFIX}:%"),
+                TruthEventRecord.event_key == LEGACY_THESIS_MIGRATION_KEY),
+        )
         for thread in (await self._session.execute(
             select(WorldThread).where(
                 WorldThread.campaign_id == str(campaign_id),
                 WorldThread.status.not_in(CLOSED_THREAD_STATUSES),
+                or_(WorldThread.opened_by_event_id.not_in(legacy), WorldThread.scene_id == str(scene_id)),
             ).order_by(WorldThread.id)
         )).scalars():
             items.append({
@@ -89,19 +97,6 @@ class WorldMomentumService:
                 "offscreen": False,
                 "te2_thread_id": thread.id,
             })
-
-        theses = await SceneRepository(self._session).list_theses_by_scene(
-            scene_id, active_only=True,
-        )
-        for thesis in theses:
-            if thesis.thesis_type in {"tension", "unresolved_beat"}:
-                items.append({
-                    "source": thesis.text,
-                    "actor_id": None,
-                    "actor_name": None,
-                    "actor_location_id": None,
-                    "offscreen": False,
-                })
 
         current_scene = await SceneRepository(self._session).get_by_id(scene_id)
         current_place_id = str(current_scene.location_id) if current_scene and current_scene.location_id else None

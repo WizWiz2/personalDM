@@ -9,7 +9,6 @@ from app.db.tables import Turn
 from app.models.campaign import CampaignCreate, CampaignUpdate
 from app.models.character import CharacterCreate
 from app.models.scene import SceneCreate
-from app.models.scene_thesis import ThesisType
 from app.services.context_compiler import ContextCompiler
 from app.services.memory_operations import MemoryOperationsService
 from app.services.thesis_curator import DesiredThesis, ThesisCurator
@@ -67,25 +66,25 @@ async def test_scene_threads_npc_and_context_survive_curator_cycles(db_session):
         first_turn,
         [
             DesiredThesis(
-                thesis_type=ThesisType.UNRESOLVED_BEAT,
+                thesis_type="secret",
                 text="Кто стёр три следа из журнала?",
                 priority=8,
                 semantic_key="three-erased-tracks",
             ),
             DesiredThesis(
-                thesis_type=ThesisType.UNRESOLVED_BEAT,
+                thesis_type="secret",
                 text="Что открывает латунный ключ?",
                 priority=7,
                 semantic_key="brass-key-purpose",
             ),
             DesiredThesis(
-                thesis_type=ThesisType.UNRESOLVED_BEAT,
+                thesis_type="secret",
                 text="Почему ипотека Вэнса расходится с документами?",
                 priority=6,
                 semantic_key="vance-mortgage-discrepancy",
             ),
             DesiredThesis(
-                thesis_type=ThesisType.RELATIONSHIP_DYNAMIC,
+                thesis_type="relationship_dynamic",
                 text="Вэнс нервничает, когда Алексей спрашивает о папке.",
                 priority=5,
                 related_entity_ids=[vance.id],
@@ -116,7 +115,7 @@ async def test_scene_threads_npc_and_context_survive_curator_cycles(db_session):
         second_turn,
         [
             DesiredThesis(
-                thesis_type=ThesisType.RELATIONSHIP_DYNAMIC,
+                thesis_type="relationship_dynamic",
                 text="Вэнс явно избегает ответа об ипотеке и документах.",
                 priority=8,
                 related_entity_ids=[vance.id],

@@ -804,6 +804,7 @@ class ActionPlanCompiler:
             world_thread_closures=decision.world_thread_closures,
             opened_threads=decision.opened_threads,
             established_facts=decision.established_facts,
+            relationship_changes=decision.relationship_changes,
             addressed_response_requested=addressed,
             personal_name_revealed=False,
             identity_reveal_requested=contract.identity_reveal_requested,

@@ -47,6 +47,17 @@ async def _start(db_session):
     return cid, room, hero, scene
 
 
+async def _agenda(session, scene_id, data):
+    """A legacy scene agenda reaches the world as a TE2 thread, as a turn would migrate it."""
+    from app.db.repositories.scene_repo import SceneRepository
+    from app.services.legacy_thesis_migration import migrate_legacy_theses
+
+    repo = SceneRepository(session)
+    thesis = await repo.create_thesis(scene_id, data)
+    await migrate_legacy_theses(session, (await repo.get_by_id(scene_id)).campaign_id)
+    return thesis
+
+
 @pytest.mark.asyncio
 async def test_confirmed_item_survives_next_scene_context_and_rollback(db_session):
     cid, _room, hero, scene = await _start(db_session)
@@ -150,7 +161,7 @@ async def test_existing_unresolved_thread_grants_sourced_world_initiative(db_ses
     from app.services.turn_authority_service import TurnAuthorityService
 
     cid, _room, _hero, scene = await _start(db_session)
-    await SceneRepository(db_session).create_thesis(
+    await _agenda(db_session, 
         scene.id,
         SceneThesisCreate(
             thesis_type=ThesisType.UNRESOLVED_BEAT,
@@ -226,7 +237,7 @@ async def test_structured_world_move_records_only_sourced_published_consequence(
     cid, _room, _hero, scene = await _start(db_session)
     source = "Долг домовому должен быть возвращён до рассвета"
     effect = "На двери проявилась отметка: до рассвета остался один час."
-    await SceneRepository(db_session).create_thesis(
+    await _agenda(db_session, 
         scene.id,
         SceneThesisCreate(
             thesis_type=ThesisType.UNRESOLVED_BEAT,
@@ -291,7 +302,7 @@ async def test_world_move_without_observable_outcome_does_not_commit(db_session)
 
     cid, _room, _hero, scene = await _start(db_session)
     source = "У стен старой башни нарастает конфликт с гильдией"
-    await SceneRepository(db_session).create_thesis(
+    await _agenda(db_session, 
         scene.id,
         SceneThesisCreate(thesis_type=ThesisType.TENSION, text=source, priority=5),
     )
@@ -445,7 +456,7 @@ async def test_deadline_cannot_fire_before_authoritative_phase(db_session):
     cid, _room, _hero, scene = await _start(db_session)
     source = "Контракт требует расплатиться до рассвета"
     consequence = "С наступлением рассвета контракт объявлен просроченным."
-    await SceneRepository(db_session).create_thesis(
+    await _agenda(db_session, 
         scene.id, SceneThesisCreate(
             thesis_type=ThesisType.UNRESOLVED_BEAT, text=source, priority=5,
         ),
@@ -531,7 +542,7 @@ async def test_world_pressure_signal_requires_real_sources_and_six_turns(db_sess
     cid, _room, _hero, scene = await _start(db_session)
     monitor = WorldMomentumService(db_session)
     assert (await monitor.snapshot(cid, scene.id))["pressure_due"] is False
-    await SceneRepository(db_session).create_thesis(
+    await _agenda(db_session, 
         scene.id, SceneThesisCreate(
             thesis_type=ThesisType.UNRESOLVED_BEAT,
             text="Договор с архивом истекает на рассвете",

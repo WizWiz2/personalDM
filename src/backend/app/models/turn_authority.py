@@ -131,6 +131,22 @@ class FactClaim(BaseModel):
         return self
 
 
+class RelationshipChange(BaseModel):
+    """A relationship (incl. a debt) this outcome starts, revises or ends; an existing one by row ID."""
+    op: Literal["new", "revise", "end"]
+    relationship_id: UUID | None = None
+    subject_id: UUID
+    object_id: UUID
+    relation_type: str = Field(min_length=1, max_length=100)
+    description: str = Field(min_length=1, max_length=300)
+
+    @model_validator(mode="after")
+    def existing_by_id(self):
+        if (self.op == "new") != (self.relationship_id is None):
+            raise ValueError("revise/end name an existing relationship ID; new names none")
+        return self
+
+
 class CanonEntry(BaseModel):
     """One citable canon line of the turn's CanonView: ``F<n>`` is a TE2 fact, ``N<n>`` a legacy note."""
     ref: str
@@ -194,6 +210,7 @@ class TurnAuthority(BaseModel):
     world_thread_closures: list[WorldThreadClosure] = Field(default_factory=list, max_length=12)
     opened_threads: list[OpenedThread] = Field(default_factory=list, max_length=1)
     established_facts: list[FactClaim] = Field(default_factory=list, max_length=4)
+    relationship_changes: list[RelationshipChange] = Field(default_factory=list, max_length=4)
     allowed_existing_npc_arrivals: list[ExistingNpcArrival] = Field(default_factory=list)
     object_names: list[str] = Field(default_factory=list)
     item_states: list[ItemStateSnapshot] = Field(default_factory=list)
@@ -471,4 +488,4 @@ class TurnAuthority(BaseModel):
         return {key: value for key, value in payload.items() if value not in (None, "", [], {})}
 
 
-__all__ = ["CanonEntry", "ExistingNpcArrival", "FactClaim", "FactSlotDefinition", "PlannedItemIntroduction", "PlannedNpcIntroduction", "PlannedWorldMove", "TurnAuthority"]
+__all__ = ["CanonEntry", "RelationshipChange", "ExistingNpcArrival", "FactClaim", "FactSlotDefinition", "PlannedItemIntroduction", "PlannedNpcIntroduction", "PlannedWorldMove", "TurnAuthority"]

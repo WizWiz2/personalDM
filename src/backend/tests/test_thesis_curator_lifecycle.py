@@ -69,32 +69,27 @@ def thesis(*, priority=5, created_offset=0, pinned=False, thesis_type="tension")
     )
 
 
-def test_russian_paraphrase_similarity_is_stable():
-    left = "Группа должна выбрать путь до рассвета."
-    same = "Группа должна выбрать путь до рассвета!"
-    changed = "Ворота начали необратимо закрываться."
-
-    assert ThesisCurator._similarity(left, same) >= ThesisCurator.PARAPHRASE_SIMILARITY
-    assert ThesisCurator._similarity(left, changed) < ThesisCurator.PARAPHRASE_SIMILARITY
-
-
 @pytest.mark.asyncio
-async def test_existing_duplicate_semantic_slot_is_cleaned_without_resolving_keeper():
-    older = thesis(priority=4, created_offset=0)
-    newer = thesis(priority=7, created_offset=1)
-    repo = FakeSceneRepository([older, newer])
+async def test_same_id_named_twice_is_applied_once():
+    current = thesis(priority=5, thesis_type="intention")
+    repo = FakeSceneRepository([current])
     curator = ThesisCurator(FakeSession())
     curator._scene_repo = repo
 
-    result = await curator.reconcile(uuid4(), uuid4(), desired=[])
+    result = await curator.reconcile(
+        uuid4(),
+        uuid4(),
+        [
+            DesiredThesis(thesis_type="intention", text="Первый вариант.", priority=9,
+                          existing_thesis_id=current.id),
+            DesiredThesis(thesis_type="intention", text="Второй вариант.", priority=3,
+                          existing_thesis_id=current.id),
+        ],
+    )
 
-    assert older.status == "superseded"
-    assert newer.status == "active"
+    assert current.status == "superseded"
+    assert [data.text for _, data, _ in repo.created] == ["Первый вариант."]
     assert result.duplicate_scopes == 1
-    assert result.superseded == 1
-    assert result.resolved == 0
-    assert result.kept == 1
-    assert repo.created == []
 
 
 @pytest.mark.asyncio
@@ -112,32 +107,35 @@ async def test_unmentioned_working_memory_survives_curator_pass():
 
 
 @pytest.mark.asyncio
-async def test_low_similarity_unresolved_beat_survives_reused_model_id():
-    open_thread = thesis(
-        priority=8,
-        thesis_type="unresolved_beat",
-    )
-    open_thread.text = "Нужно понять, почему в журнале есть семиминутный разрыв."
-    repo = FakeSceneRepository([open_thread])
+async def test_similar_text_without_id_creates_a_new_thesis():
+    """Identity is the id: matching words never merge two theses."""
+    current = thesis(priority=5, thesis_type="intention")
+    repo = FakeSceneRepository([current])
     curator = ThesisCurator(FakeSession())
     curator._scene_repo = repo
 
     result = await curator.reconcile(
         uuid4(),
         uuid4(),
-        [
-            DesiredThesis(
-                thesis_type="unresolved_beat",
-                text="Нужно проверить происхождение старой квитанции.",
-                priority=8,
-                existing_thesis_id=open_thread.id,
-            )
-        ],
+        [DesiredThesis(thesis_type="intention", text=current.text, priority=5)],
     )
 
-    assert open_thread.status == "active"
+    assert current.status == "active"
+    assert result.created == 1
     assert result.kept == 1
-    assert repo.created == []
+
+
+@pytest.mark.asyncio
+async def test_pinned_thesis_cannot_be_resolved_by_id():
+    pinned = thesis(pinned=True, thesis_type="intention")
+    repo = FakeSceneRepository([pinned])
+    curator = ThesisCurator(FakeSession())
+    curator._scene_repo = repo
+
+    result = await curator.reconcile(uuid4(), uuid4(), [], resolve_thesis_ids={pinned.id})
+
+    assert pinned.status == "active"
+    assert result.resolved == 0
 
 
 @pytest.mark.asyncio
@@ -181,5 +179,5 @@ async def test_curator_semantic_read_cannot_create_profile_before_llm(db_session
     ))
 
     key = await ThesisCurator(db_session)._existing_semantic_key(item)
-    assert key
+    assert key is None
     assert await db_session.get(ThesisLifecycleProfile, str(item.id)) is None

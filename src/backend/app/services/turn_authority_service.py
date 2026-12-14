@@ -4,6 +4,8 @@ from uuid import UUID
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from app.db.truth_engine_table import TruthEventRecord, WorldThread
+from app.models.truth_engine import CLOSED_THREAD_STATUSES
 
 from app.db.repositories.campaign_repo import CampaignRepository
 from app.db.repositories.campaign_setup_repo import CampaignSetupRepository
@@ -107,16 +109,16 @@ class TurnAuthorityService:
             not plot_source and effective_scene_id and plan
             and callable(getattr(getattr(self, "_session", None), "execute", None))
         ):
-            theses = await SceneRepository(self._session).list_theses_by_scene(
-                effective_scene_id, active_only=True,
+            # The scene's latest open TE2 thread, by id and event order, never by note priority text.
+            plot_source = await self._session.scalar(
+                select(WorldThread.summary)
+                .join(TruthEventRecord, TruthEventRecord.event_id == WorldThread.opened_by_event_id)
+                .where(WorldThread.campaign_id == str(campaign_id),
+                       WorldThread.scene_id == str(effective_scene_id),
+                       WorldThread.status.not_in(CLOSED_THREAD_STATUSES))
+                .order_by(TruthEventRecord.sequence.desc())
+                .limit(1)
             )
-            threads = [
-                thesis for thesis in theses
-                if thesis.thesis_type in {"unresolved_beat", "tension"}
-                and thesis.priority >= 0
-            ]
-            if threads:
-                plot_source = max(threads, key=lambda thesis: thesis.priority).text
 
         world_move = None
         if plan and plan.world_move and effective_scene_id:
@@ -388,6 +390,7 @@ class TurnAuthorityService:
             world_thread_closures=list(plan.world_thread_closures) if thread_changes_hold else [],
             opened_threads=list(plan.opened_threads) if thread_changes_hold else [],
             established_facts=list(plan.established_facts) if thread_changes_hold else [],
+            relationship_changes=list(plan.relationship_changes) if thread_changes_hold else [],
         )
 
         # The beat grant is the single source of NPC response: the /talk listener, else, when the

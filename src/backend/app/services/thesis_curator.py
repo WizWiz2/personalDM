@@ -1,10 +1,10 @@
 import json
-import re
 from dataclasses import dataclass
-from difflib import SequenceMatcher
 from uuid import UUID
 
 from pydantic import BaseModel, Field, ValidationError
+from typing import Literal
+
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.fact_types import predicate_label
@@ -16,7 +16,7 @@ from app.db.repositories.provider_config_repo import ProviderConfigRepository
 from app.db.repositories.scene_repo import SceneRepository
 from app.db.repositories.turn_repo import TurnRepository
 from app.db.tables import Scene, SceneThesis, Turn
-from app.models.scene_thesis import SceneThesisCreate, SceneThesisUpdate, ThesisType
+from app.models.scene_thesis import SceneThesisCreate, SceneThesisUpdate
 from app.models.turn import ChatMessage
 from app.providers.llm_provider import LLMProvider, LLMProviderError
 from app.services import campaign_write_barrier
@@ -24,8 +24,13 @@ from app.services.memory_operations import MemoryOperationsService
 from app.services.role_model_router import ModelRole, RoleModelRouter
 
 
+# Facts (canon) and agendas (tension, unresolved_beat) are typed by the outcome into TE2; the curator
+# keeps only notes nothing typed owns yet.
+CuratorThesisType = Literal["intention", "relationship_dynamic", "secret", "visual_state", "music_mood"]
+
+
 class DesiredThesis(BaseModel):
-    thesis_type: ThesisType
+    thesis_type: CuratorThesisType
     text: str = Field(min_length=3, max_length=800)
     priority: int = Field(default=0, ge=-10, le=10)
     visibility: str = "dm"
@@ -47,13 +52,10 @@ class ThesisReconcileResult:
     kept: int = 0
     pinned_conflicts: int = 0
     duplicate_scopes: int = 0
-    paraphrases_ignored: int = 0
 
 
 class ThesisCurator:
     """Maintain coherent scene working memory without treating omission as resolution."""
-
-    PARAPHRASE_SIMILARITY = 0.86
 
     def __init__(self, session: AsyncSession):
         self._session = session
@@ -78,73 +80,31 @@ class ThesisCurator:
         entity_scope = ",".join(sorted(str(value) for value in related_entity_ids))
         return f"{thesis_type}:{entity_scope or 'scene'}"
 
-    @staticmethod
-    def _normalized_text(value: str) -> str:
-        value = value.casefold().replace("ё", "е")
-        return " ".join(re.findall(r"[\w]+", value, flags=re.UNICODE))
-
-    @classmethod
-    def _semantic_key(cls, value: str | None, fallback_text: str) -> str:
-        source = value or fallback_text
-        normalized = cls._normalized_text(source)
-        return normalized[:160] or "thesis"
-
-    @classmethod
-    def semantic_slot(
-        cls,
-        thesis_type: str,
-        related_entity_ids: list[UUID],
-        semantic_key: str,
-    ) -> str:
-        return f"{cls.scope_key(thesis_type, related_entity_ids)}:{semantic_key}"
-
-    @classmethod
-    def _similarity(cls, left: str, right: str) -> float:
-        return SequenceMatcher(
-            None,
-            cls._normalized_text(left),
-            cls._normalized_text(right),
-        ).ratio()
-
-    @staticmethod
-    def _choose_current(items):
-        return max(
-            items,
-            key=lambda item: (
-                int(item.pinned),
-                item.priority,
-                item.updated_at,
-                item.created_at,
-            ),
-        )
-
     async def _lifecycle_thesis(self, thesis):
         """Use the ORM row for lifecycle FKs; repository DTO ids are UUID objects."""
         if not self._supports_lifecycle(self._session):
             return None
         return await self._session.get(SceneThesis, str(thesis.id))
 
-    async def _existing_semantic_key(self, thesis) -> str:
-        """Read semantic identity without creating a profile before model inference.
+    async def _existing_semantic_key(self, thesis) -> str | None:
+        """Return the stored label of a thesis without creating a profile.
 
-        Creating a missing lifecycle profile flushes an INSERT and holds SQLite's
-        writer lock across the potentially slow Curator LLM request. The write
-        phase (reconcile) creates missing profiles after inference instead.
+        The key is a display label for the curator, never an identity: theses
+        are matched only by id.
         """
-        fallback = self._semantic_key(None, thesis.text)
         db_thesis = await self._lifecycle_thesis(thesis)
         if db_thesis is None:
-            return fallback
+            return None
         from app.db.thesis_lifecycle_table import ThesisLifecycleProfile
 
         profile = await self._session.get(ThesisLifecycleProfile, db_thesis.id)
-        return self._semantic_key(profile.semantic_key, thesis.text) if profile else fallback
+        return profile.semantic_key if profile else None
 
     async def _reinforce_profile(
         self,
         thesis,
         source_turn_id: UUID,
-        semantic_key: str,
+        semantic_key: str | None,
     ) -> None:
         db_thesis = await self._lifecycle_thesis(thesis)
         if db_thesis is None:
@@ -288,9 +248,9 @@ class ThesisCurator:
 не вечный канон и не пересказ старой истории.
 
 КРИТИЧЕСКАЯ СЕМАНТИКА:
-- semantic_key определяет отдельную смысловую нить внутри thesis_type + related_entity_ids.
-- Разные semantic_key могут и должны жить одновременно даже при одинаковом thesis_type и scope.
-- Для существующего смысла сохраняй прежний semantic_key и existing_thesis_id.
+- Тезис определяется только своим id. Чтобы изменить существующий тезис, укажи его existing_thesis_id;
+  без existing_thesis_id создаётся новый тезис. semantic_key — только короткая подпись.
+- Сюжетные нити, напряжение и канон ведёт движок мира, не куратор.
 - desired_active содержит только новые, изменившиеся или явно подтверждённые этим окном тезисы.
 - ПРОПУСК существующего тезиса НЕ означает, что он завершён: он останется жить до TTL.
 - resolve_thesis_ids содержит только ID тезисов, которые окно ходов ЯВНО завершило или опровергло.
@@ -303,8 +263,7 @@ class ThesisCurator:
 - Обычно одновременно может жить 4-10 тезисов, но не заполняй квоту искусственно.
 
 Допустимые thesis_type:
-canon, intention, relationship_dynamic, secret, tension, unresolved_beat,
-visual_state, music_mood
+intention, relationship_dynamic, secret, visual_state, music_mood
 
 Сцена: {scene.title}
 {scene.location_description or ''}
@@ -328,7 +287,7 @@ visual_state, music_mood
 Верни только JSON:
 {{
   "desired_active":[
-    {{"thesis_type":"tension","text":"...","priority":5,"visibility":"dm","related_entity_ids":[],"existing_thesis_id":null,"semantic_key":"короткий стабильный ключ"}}
+    {{"thesis_type":"intention","text":"...","priority":5,"visibility":"dm","related_entity_ids":[],"existing_thesis_id":null,"semantic_key":"короткий стабильный ключ"}}
   ],
   "resolve_thesis_ids":[]
 }}
@@ -350,55 +309,16 @@ visual_state, music_mood
         )
         if envelope is None:
             raise LLMProviderError("Thesis Curator returned invalid structured output")
-        # Structured item-transfer events are executable evidence, so they can close a
-        # matching unresolved beat even when the curator model conservatively omits the
-        # resolution id. Match the durable item semantics against the thesis text; do not
-        # infer closure from a paraphrase in narration alone.
-        # A model-produced resolution is only a proposal.  Requiring lexical
-        # evidence from the current turn prevents a fluent curator from closing
-        # every unresolved beat merely because one of them was discussed.  The
-        # durable structured evidence below remains authoritative and can close
-        # a thesis even when the model omitted its id.
-        current_window_text = self._normalized_text(
-            f"{user_content} {assistant_content}"
-        )
-        window_tokens = {
-            token for token in current_window_text.split() if len(token) >= 4
+        # Identity-only resolution: the curator names the ids it saw closed.
+        # No text overlap decides whether a thesis ended.
+        resolutions: set[UUID] = {
+            UUID(str(value)) for value in envelope.resolve_thesis_ids
         }
-        evidenced_model_resolutions: set[UUID] = set()
-        for thesis in active:
-            thesis_tokens = {
-                token
-                for token in self._normalized_text(thesis.text).split()
-                if len(token) >= 4
-            }
-            if len(thesis_tokens & window_tokens) >= 2 and thesis.id in {
-                UUID(str(value)) for value in envelope.resolve_thesis_ids
-            }:
-                evidenced_model_resolutions.add(thesis.id)
-        structured_resolutions: set[UUID] = set(evidenced_model_resolutions)
-        transfer_texts = [
-            self._normalized_text(event.description)
-            for event in events
-            if event.event_type == "item_transfer"
-        ]
-        if transfer_texts:
-            for thesis in active:
-                if thesis.thesis_type != ThesisType.UNRESOLVED_BEAT:
-                    continue
-                thesis_tokens = set(self._normalized_text(thesis.text).split())
-                if len(thesis_tokens) < 2:
-                    continue
-                if any(
-                    len(thesis_tokens & set(event_text.split())) >= 2
-                    for event_text in transfer_texts
-                ):
-                    structured_resolutions.add(thesis.id)
 
         if not serialize_writes:
             return await self.reconcile(
                 scene_id, source_turn_id, envelope.desired_active,
-                resolve_thesis_ids=structured_resolutions,
+                resolve_thesis_ids=resolutions,
             )
 
         # Everything above is read/inference. Drop the snapshot before the
@@ -420,7 +340,7 @@ visual_state, music_mood
                 return None
             result = await self.reconcile(
                 scene_id, source_turn_id, envelope.desired_active,
-                resolve_thesis_ids=structured_resolutions,
+                resolve_thesis_ids=resolutions,
             )
             await self._session.commit()
             return result
@@ -483,23 +403,6 @@ visual_state, music_mood
             return None
         return cls._validate_response(data, allowed_entity_ids)
 
-    async def _group_active(self, scene_id: UUID):
-        active = await self._scene_repo.list_theses_by_scene(scene_id, active_only=True)
-        groups: dict[str, list] = {}
-        semantic_keys: dict[UUID, str] = {}
-        slots_by_id: dict[UUID, str] = {}
-        for thesis in active:
-            semantic_key = await self._existing_semantic_key(thesis)
-            slot = self.semantic_slot(
-                thesis.thesis_type,
-                thesis.related_entity_ids,
-                semantic_key,
-            )
-            groups.setdefault(slot, []).append(thesis)
-            semantic_keys[thesis.id] = semantic_key
-            slots_by_id[thesis.id] = slot
-        return groups, semantic_keys, slots_by_id
-
     async def reconcile(
         self,
         scene_id: UUID,
@@ -508,131 +411,68 @@ visual_state, music_mood
         *,
         resolve_thesis_ids: set[UUID] | None = None,
     ) -> ThesisReconcileResult:
+        """Apply the curator's desired set by thesis id only.
+
+        - ``existing_thesis_id`` naming an active thesis updates that thesis;
+          any other item creates a new thesis.
+        - Only ``resolve_thesis_ids`` closes a thesis; omission keeps it alive
+          until its lifecycle TTL.
+        - Pinned theses never change.
+        """
         result = ThesisReconcileResult()
-        groups, semantic_keys, slots_by_id = await self._group_active(scene_id)
+        active = await self._scene_repo.list_theses_by_scene(scene_id, active_only=True)
+        active_by_id = {thesis.id: thesis for thesis in active}
         resolve_ids = set(resolve_thesis_ids or set())
 
-        pinned_by_slot = {}
-        mutable_by_slot = {}
-        active_by_id = {}
-        for slot, items in groups.items():
-            for item in items:
-                active_by_id[item.id] = item
-            pinned = [item for item in items if item.pinned]
-            mutable = [item for item in items if not item.pinned]
-
-            if pinned:
-                keeper = self._choose_current(pinned)
-                pinned_by_slot[slot] = keeper
-                for duplicate in pinned:
-                    if duplicate.id == keeper.id:
-                        continue
-                    await self._scene_repo.update_thesis(
-                        duplicate.id,
-                        SceneThesisUpdate(status="resolved"),
-                    )
-                    await self._mark_profile_closed(duplicate, "duplicate_semantic_slot")
-                    result.duplicate_scopes += 1
-                    result.resolved += 1
-
-            if mutable:
-                keeper = self._choose_current(mutable)
-                mutable_by_slot[slot] = keeper
-                for duplicate in mutable:
-                    if duplicate.id == keeper.id:
-                        continue
-                    await self._scene_repo.update_thesis(
-                        duplicate.id,
-                        SceneThesisUpdate(status="superseded"),
-                    )
-                    await self._mark_profile_closed(duplicate, "duplicate_semantic_slot")
-                    result.duplicate_scopes += 1
-                    result.superseded += 1
-
-        desired_by_slot: dict[str, tuple[DesiredThesis, str]] = {}
-        for item in sorted(desired, key=lambda value: value.priority, reverse=True):
-            if item.existing_thesis_id in active_by_id:
-                slot = slots_by_id[item.existing_thesis_id]
-                semantic_key = semantic_keys[item.existing_thesis_id]
-            else:
-                semantic_key = self._semantic_key(item.semantic_key, item.text)
-                slot = self.semantic_slot(
-                    item.thesis_type.value,
-                    item.related_entity_ids,
-                    semantic_key,
-                )
-            if slot in desired_by_slot:
-                result.duplicate_scopes += 1
-                continue
-            if slot in pinned_by_slot:
-                pinned = pinned_by_slot[slot]
-                if self._similarity(pinned.text, item.text) < self.PARAPHRASE_SIMILARITY:
-                    result.pinned_conflicts += 1
-                else:
-                    result.kept += 1
-                continue
-            desired_by_slot[slot] = (item, semantic_key)
-
-        for slot, old in mutable_by_slot.items():
-            if old.id in resolve_ids:
+        for old in active:
+            if old.id in resolve_ids and not old.pinned:
                 await self._scene_repo.update_thesis(
                     old.id,
                     SceneThesisUpdate(status="resolved"),
                 )
                 await self._mark_profile_closed(old, "curator_explicit_resolution")
                 result.resolved += 1
-                desired_by_slot.pop(slot, None)
-                continue
 
-            pair = desired_by_slot.get(slot)
-            if pair is None:
-                # Omission is not evidence of completion. The lifecycle profile/TTL owns
-                # eventual expiry, so unrelated turns cannot silently erase open threads.
-                result.kept += 1
+        touched: set[UUID] = set()
+        for new in sorted(desired, key=lambda value: value.priority, reverse=True):
+            old = active_by_id.get(new.existing_thesis_id) if new.existing_thesis_id else None
+            if old is not None and (old.id in resolve_ids and not old.pinned):
                 continue
-
-            new, semantic_key = pair
-            same_identity = new.existing_thesis_id in {None, old.id}
-            similarity = self._similarity(old.text, new.text)
-            if (
-                old.thesis_type == ThesisType.UNRESOLVED_BEAT
-                and similarity < self.PARAPHRASE_SIMILARITY
-            ):
-                # An open plot thread is not replaceable by a low-similarity proposal,
-                # even when the model copied this thread's id.  Content identity is
-                # stronger than an LLM-supplied foreign key; otherwise one malformed
-                # batch can silently erase an independent unresolved beat.
-                # Explicit resolution is handled above; otherwise lifecycle omission
-                # semantics preserve the existing beat until a typed continuation arrives.
-                desired_by_slot.pop(slot, None)
-                result.kept += 1
-                continue
-            semantically_same = same_identity and similarity >= self.PARAPHRASE_SIMILARITY
-            if semantically_same:
-                changes = {}
-                if old.priority != new.priority:
-                    changes["priority"] = new.priority
-                if old.visibility != new.visibility:
-                    changes["visibility"] = new.visibility
-                if changes:
-                    updated = await self._scene_repo.update_thesis(
-                        old.id,
-                        SceneThesisUpdate(**changes),
-                    )
-                    if updated is not None:
-                        old = updated
-                await self._reinforce_profile(old, source_turn_id, semantic_key)
-                result.kept += 1
-                if old.text.strip() != new.text.strip():
-                    result.paraphrases_ignored += 1
-                desired_by_slot.pop(slot)
-                continue
-
-            await self._scene_repo.update_thesis(
-                old.id,
-                SceneThesisUpdate(status="superseded"),
-            )
-            await self._mark_profile_closed(old, "curator_update")
+            if old is not None:
+                if old.id in touched:
+                    result.duplicate_scopes += 1
+                    continue
+                touched.add(old.id)
+                if old.pinned:
+                    if old.text.strip() != new.text.strip():
+                        result.pinned_conflicts += 1
+                    else:
+                        result.kept += 1
+                    continue
+                if old.text.strip() == new.text.strip() and str(getattr(old.thesis_type, "value", old.thesis_type)) == new.thesis_type:
+                    changes = {}
+                    if old.priority != new.priority:
+                        changes["priority"] = new.priority
+                    if old.visibility != new.visibility:
+                        changes["visibility"] = new.visibility
+                    if changes:
+                        updated = await self._scene_repo.update_thesis(
+                            old.id,
+                            SceneThesisUpdate(**changes),
+                        )
+                        if updated is not None:
+                            old = updated
+                    await self._reinforce_profile(old, source_turn_id, new.semantic_key)
+                    result.kept += 1
+                    continue
+                await self._scene_repo.update_thesis(
+                    old.id,
+                    SceneThesisUpdate(status="superseded"),
+                )
+                await self._mark_profile_closed(old, "curator_update")
+                result.superseded += 1
+            else:
+                result.created += 1
             created = await self._scene_repo.create_thesis(
                 scene_id,
                 SceneThesisCreate(
@@ -644,24 +484,11 @@ visual_state, music_mood
                 ),
                 source_turn_id=source_turn_id,
             )
-            await self._reinforce_profile(created, source_turn_id, semantic_key)
-            desired_by_slot.pop(slot)
-            result.superseded += 1
+            await self._reinforce_profile(created, source_turn_id, new.semantic_key)
 
-        for new, semantic_key in desired_by_slot.values():
-            created = await self._scene_repo.create_thesis(
-                scene_id,
-                SceneThesisCreate(
-                    thesis_type=new.thesis_type,
-                    text=new.text,
-                    priority=new.priority,
-                    visibility=new.visibility,
-                    related_entity_ids=new.related_entity_ids,
-                ),
-                source_turn_id=source_turn_id,
-            )
-            await self._reinforce_profile(created, source_turn_id, semantic_key)
-            result.created += 1
-
+        result.kept += sum(
+            1 for thesis in active
+            if thesis.id not in touched and (thesis.id not in resolve_ids or thesis.pinned)
+        )
         await self._session.flush()
         return result

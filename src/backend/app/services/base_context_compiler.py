@@ -2,7 +2,7 @@ import json
 import logging
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
@@ -15,9 +15,12 @@ from app.db.repositories.provider_config_repo import ProviderConfigRepository
 from app.db.repositories.relationship_repo import RelationshipRepository
 from app.db.repositories.scene_repo import SceneRepository
 from app.db.repositories.turn_repo import TurnRepository
-from app.db.tables import CharacterGoal, Entity, Item, ProposedChange, Turn
+from app.db.tables import CharacterGoal, Entity, Event, Item, ProposedChange, Turn
+from app.db.truth_engine_table import TruthEventEffect, TruthEventRecord, WorldThread
+from app.models.truth_engine import CLOSED_THREAD_STATUSES
 from app.models.fact_types import predicate_label
 from app.services.canon_view import build_canon_view
+from app.services.outcome_fact_authority import completed_world_outcomes
 from app.models.turn import ChatMessage, TurnRead
 
 try:
@@ -176,6 +179,43 @@ class ContextCompiler:
             return cls._short(f"{item} теперь у/в: {destination}") or None
         return None
 
+    async def _typed_progress(
+        self, campaign_id: UUID, turn_ids: list[str], entity_names: dict[str, str],
+    ) -> dict[str, list[str]]:
+        """Progress a published turn made through typed authority, never through its prose."""
+        progress: dict[str, list[str]] = {turn_id: [] for turn_id in turn_ids}
+        for turn_id in turn_ids:
+            progress[turn_id].extend(await completed_world_outcomes(self._session, campaign_id, UUID(turn_id)))
+        records = (await self._session.execute(
+            select(TruthEventRecord.source_turn_id, TruthEventEffect.effect_type, TruthEventEffect.payload_json)
+            .join(TruthEventEffect, TruthEventEffect.event_id == TruthEventRecord.event_id)
+            .where(
+                TruthEventRecord.campaign_id == str(campaign_id), TruthEventRecord.status == "active",
+                TruthEventRecord.source_turn_id.in_(turn_ids),
+                or_(TruthEventRecord.event_key.like("turn_facts:%"), TruthEventRecord.event_key.like("turn_threads:%")),
+            )
+            .order_by(TruthEventRecord.sequence, TruthEventEffect.effect_index)
+        )).all()
+        for turn_id, effect_type, raw in records:
+            payload = json.loads(raw or "{}")
+            if effect_type == "set_fluent":
+                line = f"{entity_names.get(payload.get('subject_entity_id'), '?')}: {payload.get('value')}"
+            elif effect_type == "open_thread":
+                line = f"Новая нить: {payload.get('summary')}"
+            else:
+                line = f"Нить закрыта ({payload.get('status')})."
+            progress[turn_id].append(line)
+        moves = (await self._session.execute(
+            select(Event.description, Event.source_turns).where(
+                Event.campaign_id == str(campaign_id), Event.event_type.like("world_initiative:%"),
+            )
+        )).all()
+        for description, source_turns in moves:
+            for turn_id in turn_ids:
+                if turn_id in (source_turns or ""):
+                    progress[turn_id].append(description)
+        return progress
+
     async def _scene_progress_receipt(
         self,
         campaign_id: UUID,
@@ -227,6 +267,8 @@ class ContextCompiler:
                 continue
             if not isinstance(payload, dict) or payload.get("_validation_error"):
                 continue
+            if (payload.get("_canon") or {}).get("authority") == "witnessed":
+                continue  # the typed progress below already lists what was seen
             summary = self._proposal_summary(
                 proposal.change_type,
                 payload,
@@ -242,6 +284,13 @@ class ContextCompiler:
                 "item_transfer",
             }:
                 progress_by_turn[proposal.turn_id] = True
+
+        # Typed progress: executed world steps, TE2 facts/threads and world moves of the turn.
+        for turn_id, lines in (await self._typed_progress(campaign_id, recent_turn_ids, entity_names)).items():
+            for line in lines:
+                if line not in by_turn[turn_id]:
+                    by_turn[turn_id].append(line)
+            progress_by_turn[turn_id] = progress_by_turn[turn_id] or bool(lines)
 
         receipt: list[str] = []
         for turn_id in reversed(recent_turn_ids):
@@ -418,6 +467,17 @@ class ContextCompiler:
                         f"- {thesis.text}"
                         f"{' (Important)' if thesis.pinned else ''}\n"
                     )
+            if not actor_mode:
+                # Agendas are TE2 threads: the outcome opens and closes them by id.
+                open_threads = list((await self._session.execute(
+                    select(WorldThread.summary).where(
+                        WorldThread.scene_id == str(scene_id),
+                        WorldThread.status.not_in(CLOSED_THREAD_STATUSES),
+                    ).order_by(WorldThread.id)
+                )).scalars())
+                if open_threads:
+                    scene_info += "Open threads (directorial, not facts):\n" + "".join(
+                        f"- {summary}\n" for summary in open_threads)
             receipt_items_candidate = 0
             stagnation_candidate = False
             recent_turns_candidate = 0

@@ -41,6 +41,7 @@ from app.models.turn import ChatMessage
 from app.models.turn_authority import (
     FactClaim,
     FactSlotDefinition,
+    RelationshipChange,
     PlannedItemIntroduction,
     PlannedWorldMove,
     WorldThreadClosure,
@@ -254,6 +255,11 @@ value is a short literal of the new state. Use slot "new" with new_slot (label, 
 cardinality) only when no listed slot is that property. A fact is world state, not a plan, mood or
 agenda. Positions of people and custody of items are never facts here: movement and handoffs own
 them. Restating an unchanged fact is not a new fact. Most turns establish none ([]).
+RELATIONSHIPS: when this outcome starts, changes or ends a durable relationship between two cast
+members (trust, hostility, an alliance, a debt someone now owes or has repaid), type it in
+relationship_changes. new: subject and object cast IDs, a stable relation_type and the new state.
+revise or end: ref of a [CURRENT RELATIONSHIPS] entry (revise also gives the new state). A paid debt
+ends its debt. A passing mood is not a relationship. Most turns change none ([]).
 world_initiative_due=true asks for a development while at least one thread remains active. outcome is one concrete observable development.
 Kinds: pressure (a thread tightens), information (news reaches the hero through existing
 communication), deadline (due_phase equals the clock phase; one-shot), npc_action (the
@@ -471,6 +477,24 @@ class OpenedThreadDraft(BaseModel):
     related: list[str] = Field(default_factory=list, max_length=4)
 
 
+class RelationshipChangeDraft(BaseModel):
+    op: Literal["new", "revise", "end"]
+    ref: str | None = None
+    subject: str | None = None
+    object: str | None = None
+    relation_type: str | None = Field(default=None, max_length=100)
+    description: str | None = Field(default=None, max_length=300)
+
+    @model_validator(mode="after")
+    def shape_per_op(self):
+        if self.op == "new":
+            if self.ref is not None or not (self.subject and self.object and self.relation_type and self.description):
+                raise ValueError("a new relationship gives subject, object, relation_type and description")
+        elif self.ref is None or (self.op == "revise" and not self.description):
+            raise ValueError("revise/end name a current relationship ref; revise gives its new state")
+        return self
+
+
 class FactClaimDraft(BaseModel):
     subject: str
     slot: str
@@ -514,6 +538,7 @@ class TurnOutcomeDecisionDraft(BaseModel):
     world_move: PlannedWorldMove | None = None
     opened_threads: list[OpenedThreadDraft] = Field(default_factory=list, max_length=1)
     established_facts: list[FactClaimDraft] = Field(default_factory=list, max_length=4)
+    relationship_changes: list[RelationshipChangeDraft] = Field(default_factory=list, max_length=4)
     resolution: TurnResolution = "success"
     observable_consequences: list[str] = Field(default_factory=list, max_length=4)
     response_speaker_name: str | None = Field(default=None, max_length=120)
@@ -567,6 +592,30 @@ def _bound_fact_claims(
     return claims
 
 
+def _bound_relationship_changes(
+    drafts: list[RelationshipChangeDraft], relations: dict[str, dict], cast: set[str],
+) -> list[RelationshipChange]:
+    """A new relationship between two distinct cast IDs; a revision/end of one current row, once."""
+    changes, touched = [], set()
+    for draft in drafts:
+        if draft.op == "new":
+            if draft.subject not in cast or draft.object not in cast or draft.subject == draft.object:
+                continue
+            changes.append(RelationshipChange(
+                op="new", subject_id=UUID(draft.subject), object_id=UUID(draft.object),
+                relation_type=_compact(draft.relation_type), description=_compact(draft.description)))
+            continue
+        row = relations.get(draft.ref)
+        if row is None or draft.ref in touched:
+            continue
+        touched.add(draft.ref)
+        changes.append(RelationshipChange(
+            op=draft.op, relationship_id=UUID(row["id"]), subject_id=UUID(row["subject_id"]),
+            object_id=UUID(row["object_id"]), relation_type=row["relation_type"],
+            description=_compact(draft.description) if draft.op == "revise" else row["description"]))
+    return changes
+
+
 def _outcome_wire_model(
     action_count: int,
     *,
@@ -600,6 +649,7 @@ def _outcome_wire_model(
     review_evidence: str = "",
     recent_request_ids: tuple[str, ...] | None = None,
     fact_slots: dict[str, dict] | None = None,
+    relations: dict[str, dict] | None = None,
 ) -> type[TurnOutcomeDecisionDraft]:
     """Constrain only structural coverage at the model boundary.
 
@@ -895,6 +945,15 @@ def _outcome_wire_model(
         slot=(Literal[(*(fact_slots or {}), "new")], ...),
     )
 
+    # Relationships bind cast IDs; an existing one is chosen by its catalog ref, never by its wording.
+    cast_ids = tuple(known_cast or ())
+    relation_model = create_model(
+        "BoundRelationshipChange", __base__=RelationshipChangeDraft,
+        ref=((Literal[tuple(relations)] if relations else type(None)) | None, None),
+        subject=((Literal[cast_ids] if cast_ids else type(None)) | None, None),
+        object=((Literal[cast_ids] if cast_ids else type(None)) | None, None),
+    )
+
     request_type = type(None)
     if bound_response_speaker and recent_request_ids is not None:
         reference = Literal[recent_request_ids] | None if recent_request_ids else type(None)
@@ -928,6 +987,8 @@ def _outcome_wire_model(
         item_introductions: list[IndexedItemIntroduction] = Field(default_factory=list, max_length=4)
         opened_threads: list[opened_model] = Field(default_factory=list, max_length=1)
         established_facts: list[fact_model] = Field(default_factory=list, max_length=4 if fact_subjects else 0)
+        relationship_changes: list[relation_model] = Field(
+            default_factory=list, max_length=4 if len(cast_ids) > 1 or relations else 0)
         response_after_action_index: prerequisite_type = None
         response_revealed_name: Annotated[revealed_name_type, WrapValidator(ignore_unbound_selection)] = None
         response_name_evidence: Annotated[revealed_name_type, WrapValidator(ignore_unbound_selection)] = None
@@ -1457,6 +1518,7 @@ class TurnOutcomeResolver:
         request_speaker_id: UUID | None = None,
         recent_requests: dict | None = None,
         fact_slots: dict[str, dict] | None = None,
+        relations: dict[str, dict] | None = None,
     ) -> TurnOutcomeDecision:
         policy, momentum = initiative or (InitiativePolicy(), {})
         threads = {thread["thread_id"]: thread for thread in momentum.get("sources", [])
@@ -1554,6 +1616,7 @@ class TurnOutcomeResolver:
                 review_evidence=authoritative_context + "\n" + player_input,
                 recent_request_ids=tuple(recent_requests or ()) if request_speaker_id else None,
                 fact_slots=fact_slots,
+                relations=relations,
             )
             response_contract = {
                 "response_requested": contract.addressed_response_requested,
@@ -1615,6 +1678,9 @@ class TurnOutcomeResolver:
                                 + "\n[FACT SLOTS — keys for established_facts]\n" + json.dumps(
                                     {key: {k: slot[k] for k in ("label", "description", "cardinality")}
                                      for key, slot in (fact_slots or {}).items()}, ensure_ascii=False)
+                                + ("\n[CURRENT RELATIONSHIPS — refs for relationship_changes]\n" + json.dumps(
+                                    {key: {k: item[k] for k in ("subject", "object", "relation_type", "description")}
+                                     for key, item in relations.items()}, ensure_ascii=False) if relations else "")
                                 + ("\n[KNOWN CAST — identity only, not proof of presence]\n"
                                    + json.dumps(known_cast, ensure_ascii=False)
                                    + "\nUse the existing cast_id for titles, grammatical forms and apparent typos "
@@ -1692,6 +1758,8 @@ class TurnOutcomeResolver:
                   and not threads[key].get("due_phase")]
             decision.established_facts = _bound_fact_claims(
                 draft.established_facts, fact_slots or {}, {**(known_places or {}), **(known_cast or {})})
+            decision.relationship_changes = _bound_relationship_changes(
+                draft.relationship_changes, relations or {}, set(known_cast or ()))
             decision = self._normalize_temporary_identities(decision)
             self.audit.append(
                 {

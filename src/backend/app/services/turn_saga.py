@@ -687,6 +687,13 @@ class TurnSaga:
                     authority, saved_assistant.id,
                 )
 
+            if authority.relationship_changes:
+                from app.services.relationship_ledger import record_relationship_changes
+
+                context_metadata["relationship_changes"] = await record_relationship_changes(
+                    self._session, authority, saved_assistant.id,
+                )
+
             if applied_transition and applied_transition.status == "prepared":
                 if not transition_executor or not await transition_executor.mark_applied(
                     applied_transition.transition_id

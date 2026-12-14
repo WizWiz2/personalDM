@@ -20,7 +20,9 @@ from app.models.turn_authority import PlannedWorldMove
 from app.services.action_plan_compiler import ActionPlanCompiler
 from app.services.entity_identity import exact_identity_matches
 from app.services.legacy_fact_migration import migrate_legacy_facts
+from app.services.legacy_thesis_migration import migrate_legacy_theses
 from app.services.outcome_fact_ledger import fact_slot_catalog
+from app.services.relationship_ledger import relationship_catalog
 from app.services.master_director import (
     apply_moves_to_narration_guidance,
     apply_moves_to_outcome_decision,
@@ -256,9 +258,13 @@ class TurnIntentPlanningPipeline:
         known_cast = None
         addressee_id = None
         fact_slots = None
+        relations = None
         if isinstance(self._session, AsyncSession):
             await migrate_legacy_facts(self._session, campaign_id)  # once per campaign
+            await migrate_legacy_theses(self._session, campaign_id)  # once per campaign
             fact_slots = await fact_slot_catalog(self._session, campaign_id)
+            relations = await relationship_catalog(self._session, campaign_id, set(action_reference_catalog(
+                context_messages, "Physically present characters:")))
             cast = [entity for entity in await EntityRepository(self._session).list_by_campaign(
                 campaign_id, entity_type="character",
             ) if entity.status != "inactive"]
@@ -431,6 +437,7 @@ class TurnIntentPlanningPipeline:
                 known_places=names,
                 known_cast=known_cast,
                 fact_slots=fact_slots,
+                relations=relations,
                 required_absent=await self._uncast(campaign_id, contract.named_absent_people),
                 **request_scope,
             )
@@ -445,6 +452,7 @@ class TurnIntentPlanningPipeline:
                 force_introduce_contact=True,
                 known_cast=known_cast,
                 fact_slots=fact_slots,
+                relations=relations,
             )
             outcome_owner = "external_resolver_forced_intro"
         missing = await self._compiler.missing_destination_profiles(
@@ -492,6 +500,7 @@ class TurnIntentPlanningPipeline:
                     known_places=names,
                     known_cast=known_cast,
                     fact_slots=fact_slots,
+                    relations=relations,
                     required_absent=await self._uncast(campaign_id, contract.named_absent_people),
                     repair_feedback=str(exc) + "\nPrevious decision:\n" + decision.model_dump_json(),
                     **request_scope,

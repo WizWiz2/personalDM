@@ -21,7 +21,7 @@ async def create_campaign(db_session, name: str):
 
 
 @pytest.mark.asyncio
-async def test_curator_updates_same_semantic_slot_and_explicitly_resolves_obsolete(
+async def test_curator_updates_thesis_named_by_id_and_resolves_named_ids(
     db_session,
 ):
     campaign = await create_campaign(db_session, "Dynamic theses")
@@ -59,7 +59,7 @@ async def test_curator_updates_same_semantic_slot_and_explicitly_resolves_obsole
         old_tension.id,
         [
             DesiredThesis(
-                thesis_type=ThesisType.TENSION,
+                thesis_type="intention",
                 text="Liara openly suspects the door is a trap.",
                 priority=5,
                 related_entity_ids=[actor.id],
@@ -83,7 +83,7 @@ async def test_curator_updates_same_semantic_slot_and_explicitly_resolves_obsole
 
 
 @pytest.mark.asyncio
-async def test_pinned_thesis_blocks_only_its_semantic_slot(db_session):
+async def test_pinned_thesis_named_by_id_is_not_changed(db_session):
     campaign = await create_campaign(db_session, "Pinned truth")
     scene_repo = SceneRepository(db_session)
     scene = await scene_repo.create(campaign.id, SceneCreate(title="Council"))
@@ -102,14 +102,14 @@ async def test_pinned_thesis_blocks_only_its_semantic_slot(db_session):
         pinned.id,
         [
             DesiredThesis(
-                thesis_type=ThesisType.TENSION,
+                thesis_type="intention",
                 text="The council erupts into open violence.",
                 priority=10,
                 existing_thesis_id=pinned.id,
                 semantic_key="council-public-composure",
             ),
             DesiredThesis(
-                thesis_type=ThesisType.TENSION,
+                thesis_type="intention",
                 text="A storm is closing the mountain pass.",
                 priority=7,
                 semantic_key="approaching-storm",
@@ -126,7 +126,7 @@ async def test_pinned_thesis_blocks_only_its_semantic_slot(db_session):
 
 
 @pytest.mark.asyncio
-async def test_distinct_semantic_slots_survive_same_type_and_scene_scope(db_session):
+async def test_unnamed_theses_are_created_independently(db_session):
     campaign = await create_campaign(db_session, "Independent threads")
     scene_repo = SceneRepository(db_session)
     scene = await scene_repo.create(campaign.id, SceneCreate(title="Bridge"))
@@ -137,19 +137,19 @@ async def test_distinct_semantic_slots_survive_same_type_and_scene_scope(db_sess
         source_turn,
         [
             DesiredThesis(
-                thesis_type=ThesisType.UNRESOLVED_BEAT,
+                thesis_type="intention",
                 text="Who erased the three tracks?",
                 priority=8,
                 semantic_key="three-erased-tracks",
             ),
             DesiredThesis(
-                thesis_type=ThesisType.UNRESOLVED_BEAT,
+                thesis_type="intention",
                 text="What does the brass key open?",
                 priority=7,
                 semantic_key="brass-key-purpose",
             ),
             DesiredThesis(
-                thesis_type=ThesisType.UNRESOLVED_BEAT,
+                thesis_type="intention",
                 text="Why is Vance lying about the mortgage?",
                 priority=6,
                 semantic_key="vance-mortgage-lie",
@@ -178,7 +178,7 @@ async def test_omission_is_not_resolution(db_session):
         first_turn,
         [
             DesiredThesis(
-                thesis_type=ThesisType.UNRESOLVED_BEAT,
+                thesis_type="intention",
                 text="The missing ledger is still unaccounted for.",
                 semantic_key="missing-ledger",
             )

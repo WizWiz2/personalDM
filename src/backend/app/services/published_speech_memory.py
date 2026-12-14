@@ -27,6 +27,21 @@ async def remember_published_speech(session, authority, assistant, contract, bea
             for listener in present_ids:
                 if str(listener) != str(player):
                     heard(listener, player, text)
+    # What present NPCs saw happen is the typed outcome, never the prose: executed world steps,
+    # observable consequences and facts this turn established in front of them.
+    if stationary:
+        seen = [step["outcome"] for step in authority.executed_steps()
+                if step["status"] == "completed" and step["action_type"] != "observation" and step["outcome"]]
+        seen += list(authority.observable_consequences)
+        seen += [f"{fact.subject_name}: {fact.value}" for fact in authority.established_facts]
+        for text in dict.fromkeys(item for item in seen if item):
+            for listener in present_ids:
+                if str(listener) != str(player):
+                    proposals.append(ProposedChangeCreate(change_type=ChangeType.KNOWLEDGE, payload={
+                        "recipient_id": str(listener), "source_character_id": None,
+                        "proposition": text, "status": "known", "confidence": 1.0,
+                        "_canon": {"owner": "turn_response", "authority": "witnessed", "evidence": text},
+                    }))
     # The granted beat certifies its speaker and exact span, with no second inference call.
     if (beat and beat.kind in {"speech", "refusal"} and authority.beat_owner_id
             and beat.cast_id == str(authority.beat_owner_id) and beat.evidence in assistant.content):
