@@ -86,9 +86,19 @@ class DetachedTurnDispatcher:
                 await session.commit()
                 return await runs.get_by_user_turn(run.user_turn_id)
         except GenerationAlreadyRunningError:
-            # Another process owns the worker; absence from our task dict proves nothing.
+            # The lease is held for the whole turn by its worker. When that worker is ours,
+            # the verified prefix lives in this process (QA-411 A-0: the read used to return
+            # the bare row, so the player never saw text before the turn finished). When
+            # another process owns it, absence from our task dict proves nothing.
             latest = await runs.list_for_campaign(campaign_id, limit=1)
-            return latest[0] if latest else None
+            if not latest:
+                return None
+            run = latest[0]
+            if run.status == "running" and cls._has_live_task(campaign_id):
+                return run.model_copy(update={
+                    "provisional_text": provisional_narration.read(run.user_turn_id),
+                })
+            return run
 
     @classmethod
     async def submit(cls, campaign_id, data, session):
