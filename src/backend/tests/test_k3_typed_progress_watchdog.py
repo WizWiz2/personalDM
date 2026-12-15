@@ -62,4 +62,7 @@ async def test_present_npcs_remember_what_the_typed_outcome_showed_them(db_sessi
 
     known = {belief.proposition for belief in await BeliefRepository(db_session).get_for_character(npc)}
     assert known == {"Окно разлетается на осколки.", "Алиса: напугана"}
+    # QA-411 K-3: whose memory and from which turn must survive in the row itself.
+    assert {str(belief.source_turn_id) for belief in await BeliefRepository(db_session).get_for_character(npc)} \
+        == {str(assistant.id)}
     assert not await BeliefRepository(db_session).get_for_character(hero)
