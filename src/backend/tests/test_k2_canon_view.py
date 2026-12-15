@@ -83,3 +83,36 @@ def test_without_anything_to_cite_no_canon_conflict_can_be_reported():
     wire = findings_model(authority, "Тихо.")
     assert wire.model_json_schema()["properties"]["canon_conflicts"]["maxItems"] == 0
     assert set(authority.validator_payload()["canon"]) == set()
+
+
+def test_an_item_ref_states_custody_not_just_a_name():
+    """QA-411 A-5: a bare item name made any sentence about coins a 'conflict'."""
+    from app.models.item_state import ItemStateSnapshot
+
+    authority = _authority(item_states=[
+        ItemStateSnapshot(item_id=uuid4(), name="Горсть монет", owner_name="Марта"),
+        ItemStateSnapshot(item_id=uuid4(), name="Расписка", location_name="Кладовая",
+                          placement_detail="на полке"),
+    ])
+    refs = authority.citable_refs()
+    assert refs["I0"] == "Горсть монет — у Марта"
+    assert refs["I1"] == "Расписка — Кладовая, на полке"
+
+
+def test_a_step_correction_never_asks_for_a_move_the_turn_did_not_authorize():
+    """QA-411 A-1: quoting a step that reads like a move made repair re-add the move, then fail."""
+    prose = "Ты остаёшься в сенях."
+    authority = _authority(action_sequence={"steps": [{
+        "action_type": "interaction", "status": "completed",
+        "observable_outcome": "Мирко проходит из сеней в общий зал. Марты там нет.",
+    }]})
+    data = findings_model(authority, prose).model_validate(
+        {"canon_conflicts": [{"sentence": "S0", "contradicts": "A0"}]}).model_dump()
+    [violation] = TurnAuthorityValidator._interpret(authority, prose, data).violations
+    assert "Никто не меняет места" in violation.correction
+
+
+def test_validator_is_told_positions_never_come_from_step_text():
+    _SYSTEM_PROMPT = TurnAuthorityValidator.SYSTEM_PROMPT
+
+    assert "never moves anyone" in " ".join(_SYSTEM_PROMPT.split())

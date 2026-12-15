@@ -166,6 +166,12 @@ class ExistingNpcArrival(BaseModel):
     reason: str = Field(min_length=2, max_length=500)
 
 
+def _item_ref_text(state: ItemStateSnapshot) -> str:
+    where = (f"у {state.owner_name}" if state.owner_name
+             else ", ".join(part for part in (state.location_name, state.placement_detail) if part))
+    return f"{state.name} — {where}" if where else state.name
+
+
 class TurnAuthority(BaseModel):
     """Single machine-readable source of truth shared by narrator and validator."""
 
@@ -331,7 +337,9 @@ class TurnAuthority(BaseModel):
         refs = self.canon_lines()
         refs |= {f"A{index}": step["outcome"] or f"{step['action_type']}: {step['status']}"
                  for index, step in enumerate(self.executed_steps())}
-        refs |= {f"I{index}": state.name for index, state in enumerate(self.item_states)}
+        # An item ref states custody, the only thing prose can contradict about it: a bare name
+        # made every sentence about the item read as a conflict (QA-411 A-5).
+        refs |= {f"I{index}": _item_ref_text(state) for index, state in enumerate(self.item_states)}
         if self.scene_time:
             refs["scene_time"] = self.scene_time
         if self.addressed_response and self.addressed_response.request_outcome:

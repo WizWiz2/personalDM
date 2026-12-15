@@ -115,7 +115,7 @@ def _expand(data: dict, candidate: str, authority: TurnAuthority) -> list[Narrat
         for item in findings
     ] + [
         NarrationViolation(violation_type="canon_conflict", evidence=sentences[item["sentence"]],
-                           correction=f"Верни к установленному ({item['contradicts']}): {refs[item['contradicts']]}")
+                           correction=_canon_correction(authority, item["contradicts"], refs))
         for item in data.get("canon_conflicts") or []
     ] + [
         NarrationViolation(violation_type="canon_conflict", evidence=sentences[item["sentence"]],
@@ -123,6 +123,15 @@ def _expand(data: dict, candidate: str, authority: TurnAuthority) -> list[Narrat
         for item in data.get("names_given") or []
         if identity_key(item["name"]) not in allowed_names.get(item["who"], {identity_key(item["who"])})
     ]
+
+
+def _canon_correction(authority: TurnAuthority, ref: str, refs: dict[str, str]) -> str:
+    correction = f"Верни к установленному ({ref}): {refs[ref]}"
+    if ref.startswith("A") and not authority.has_location_change_authority():
+        # A step's text may read like a move the executor never made. Quoting it alone made the
+        # repair re-add the move and then fail invalid_movement (QA-411 A-1).
+        correction += " Никто не меняет места: позиции — только по фактам хода."
+    return correction
 
 
 def _gap(text: str) -> bool:
@@ -187,6 +196,9 @@ The typed facts define positions, custody and movement. Report ONLY these bans:
    step happened, a blocked step did not), or an item's recorded position or custody. Report each in
    canon_conflicts with the S anchor and the ref it contradicts (F/N/E, A step, I item, scene_time,
    request_outcome). What no ref states is not a conflict: new detail is allowed.
+   Where a character is comes only from the typed positions and transitions. A step's text never
+   moves anyone: prose that keeps a character where the typed positions put them never
+   contradicts an A step.
    A request_outcome records the addressed NPC's decision, not execution. Preserve its terms;
    an unchanged decision already stood before this turn.
    Registered character_aliases refer to the same cast member. A cast member's identity is a fact too: list in names_given any personal name the

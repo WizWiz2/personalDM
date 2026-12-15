@@ -79,6 +79,8 @@ safe_mundane only with auto_success; requires_choice only while the player must 
 Resolve independent requested results separately. Lack of an observer may limit a report
 about visitors, but cannot prevent an otherwise possible rest or passage of time. A failed
 dependent result does not retroactively cancel earlier successful acts.
+An observable_outcome happens where its actor already is: only a movement act changes places,
+so never describe walking into another room or place in any other act's outcome.
 blocked needs a concrete blocking_reason AND blocking_evidence_ref: select the E-number of the context
 line establishing that obstacle or NPC refusal motive. Do not copy/paraphrase a quote or invent one.
 An observation may newly find evidence absent/inaccessible; describe that finding without a source ID.
