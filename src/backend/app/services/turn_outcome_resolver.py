@@ -250,8 +250,12 @@ OPENED THREADS: when this outcome leaves a new unfinished agenda in the world (a
 made, an errand, a threat that now hangs, a question someone will pursue), type at most one in
 opened_threads: a one-sentence summary and the cast IDs it concerns. It is a directorial note for
 later world moves, not a fact. Never reopen a candidate thread; most turns open none ([]).
-ESTABLISHED FACTS: when this outcome makes a durable world state true (someone is now wounded or
-owes the hero, a door is now locked, a rumour is now public, a place now burns), type it in
+ONE CHANNEL PER CHANGE. A promise, errand or pending agreement is a thread (opened_threads).
+A bond between two people (a debt, an alliance, a rivalry) is a relationship (relationship_changes).
+A state of one subject (wounded, locked, burning, public) is a fact (established_facts).
+Never type the same change in two channels.
+ESTABLISHED FACTS: when this outcome makes a durable world state true (someone is now wounded,
+a door is now locked, a rumour is now public, a place now burns), type it in
 established_facts: subject is a cast or place ID, slot is the [FACT SLOTS] key naming that property,
 value is a short literal of the new state. Use slot "new" with new_slot (label, description,
 cardinality) only when no listed slot is that property. A fact is world state, not a plan, mood or

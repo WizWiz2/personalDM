@@ -145,3 +145,15 @@ async def test_resolver_binds_fact_claims_to_entity_and_slot_ids():
     assert [(fact.subject_entity_id, fact.subject_name, fact.semantic_type_id, fact.slot_label, fact.value)
             for fact in decision.established_facts] == [
         (cast, "Алиса", door, "дверь", "заперта"), (cast, "Алиса", None, "Долг", "должна герою")]
+
+
+def test_each_kind_of_change_has_one_channel():
+    """QA-411 K-4/K-2: a debt or promise went into facts, so neither relationships nor threads saw it."""
+    from app.services.turn_outcome_resolver import _OUTCOME_PROMPT
+
+    assert "agreement" not in OUTCOME_FACT_TYPES
+    assert "allegiance" not in OUTCOME_FACT_TYPES
+    prompt = " ".join(_OUTCOME_PROMPT.split())
+    assert "owes the hero" not in prompt
+    assert "A promise, errand or pending agreement is a thread" in prompt
+    assert "A bond between two people (a debt, an alliance, a rivalry) is a relationship" in prompt

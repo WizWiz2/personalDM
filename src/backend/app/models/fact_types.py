@@ -48,7 +48,11 @@ FACT_TYPES: dict[str, tuple[Literal["single", "multi"], str]] = {
 WRITABLE_FACT_TYPES = tuple(item for item in FACT_TYPE_IDS if item != "legacy_note")
 # Positions and custody change only through typed executors (movement steps, handoffs).
 PHYSICAL_FACT_TYPES = frozenset({"location", "holder"})
-OUTCOME_FACT_TYPES = tuple(item for item in WRITABLE_FACT_TYPES if item not in PHYSICAL_FACT_TYPES)
+# Bonds between people and pending agreements have their own typed channels (relationship_changes,
+# opened_threads); as facts they were a second record of the same thing (QA-411 K-4).
+RELATIONAL_FACT_TYPES = frozenset({"agreement", "allegiance"})
+OUTCOME_FACT_TYPES = tuple(item for item in WRITABLE_FACT_TYPES
+                           if item not in PHYSICAL_FACT_TYPES | RELATIONAL_FACT_TYPES)
 
 
 def fact_type_of(predicate: str | None) -> str:
