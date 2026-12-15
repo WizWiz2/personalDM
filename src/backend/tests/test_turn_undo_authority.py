@@ -313,3 +313,58 @@ async def test_undo_reverses_structured_offscreen_npc_movement(db_session: Async
         )
     ).scalars().all()
     assert not matching
+
+
+@pytest.mark.asyncio
+async def test_undo_of_a_later_turn_keeps_earlier_world_initiative(db_session: AsyncSession):
+    """QA-411 K-1: replay must not erase world events an earlier, still active turn published."""
+    import json
+
+    from app.db.tables import Character, Event
+    from app.models.turn_authority import PlannedWorldMove, WorldThreadClosure
+    from app.services.world_initiative_ledger import WorldInitiativeLedger
+
+    cid, _player, scene, user, assistant = await _base_turn(db_session)
+    source = await SceneRepository(db_session).get_location_id(scene.id)
+    destination = await LocationRepository(db_session).create(
+        cid, LocationCreate(canonical_name="Мост"),
+    )
+    npc = await EntityRepository(db_session).create_character(
+        cid, CharacterCreate(canonical_name="Лана", current_location_id=source),
+    )
+    await SceneRepository(db_session).add_participant(scene.id, npc.id, allow_movement=True)
+    move = PlannedWorldMove(
+        kind="npc_move", source="Лана ищет следы на мосту",
+        outcome="Лана уходит на мост по известной дороге.",
+        actor_id=npc.id, destination_location_id=destination.id,
+    )
+    await WorldInitiativeLedger(db_session).record(TurnAuthority(
+        campaign_id=cid, trigger_turn_id=user.id, player_input=user.content,
+        source_scene_id=scene.id, target_scene_id=scene.id, world_move=move,
+        world_thread_closures=[WorldThreadClosure(
+            source="дотянуть до утра", status="resolved", evidence="Утро наступило.",
+        )],
+    ), assistant.id)
+    await db_session.commit()
+
+    turns = TurnRepository(db_session)
+    later_user = await turns.create(cid, TurnCreate(role="user", content="Жду.", scene_id=scene.id))
+    await turns.create(cid, TurnCreate(
+        role="assistant", content="Тихо.", parent_turn_id=later_user.id, scene_id=scene.id,
+    ))
+    await db_session.commit()
+
+    assert await TurnUndoService(db_session).undo_last_pair(cid)
+    await db_session.commit()
+
+    kept = {
+        row.event_type: row.source_turns
+        for row in (await db_session.execute(
+            select(Event).where(Event.campaign_id == str(cid))
+        )).scalars()
+    }
+    assert kept.get("world_initiative:npc_move") == json.dumps([str(assistant.id)])
+    assert kept.get("world_thread:closed") == json.dumps([str(assistant.id)])
+    lana = await db_session.get(Character, str(npc.id))
+    await db_session.refresh(lana)
+    assert lana.current_location_id == str(destination.id)

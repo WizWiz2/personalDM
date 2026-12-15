@@ -135,10 +135,14 @@ class ActiveCanonReplayService:
                 .join(EventParticipant, EventParticipant.event_id == Event.id)
                 .where(
                     Event.campaign_id == str(campaign_id),
-                    # Legacy executor movement also used source_turns=[].
-                    # Only explicitly marked GM commands are independent.
-                    Event.event_type == "gm_movement",
-                    Event.source_turns == "[]",
+                    or_(
+                        # Legacy executor movement also used source_turns=[].
+                        # Only explicitly marked GM commands are independent.
+                        (Event.event_type == "gm_movement") & (Event.source_turns == "[]"),
+                        # A published autonomous NPC move is physical history of its turn;
+                        # undo of that turn deletes the event, so a surviving one is active.
+                        Event.event_type == "world_initiative:npc_move",
+                    ),
                     Event.location_id.is_not(None),
                 )
             )
@@ -280,7 +284,11 @@ class ActiveCanonReplayService:
                 # Unattributed GM events are independent of turn-derived
                 # proposals; do not silently delete their historical record.
                 or_(Event.source_turns != "[]", Event.event_type != "gm_movement"),
-                Event.event_type.not_in(["scene_outcome", "scenario_pulse"]),
+                Event.event_type.not_in(["scene_outcome", "scenario_pulse", "world_thread:closed"]),
+                # World initiative is published by its own turn, not derived from proposals:
+                # replay cannot rebuild it, so it must not delete it (QA-411 K-1). Undo of the
+                # owning turn removes it explicitly.
+                ~Event.event_type.like("world_initiative:%"),
                 Event.id.not_in(truth_event_ids),
             )
         )

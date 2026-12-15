@@ -3,7 +3,7 @@ import logging
 from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.repositories.job_repo import GenerationRunRepository
@@ -239,7 +239,10 @@ class TurnUndoService:
         # independent events created by the player or by the Scribe.
         spawned_event_ids = select(Event.id).where(
             Event.campaign_id == str(campaign_id),
-            Event.event_type.like("world_initiative:%"),
+            or_(
+                Event.event_type.like("world_initiative:%"),
+                Event.event_type == "world_thread:closed",
+            ),
             Event.source_turns == json.dumps([str(assistant_turn_id)]),
         )
         # Not every SQLite deployment enables FK ON DELETE CASCADE.
