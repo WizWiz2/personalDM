@@ -76,7 +76,8 @@ class WorldMomentumService:
             })
 
         # TE2 threads: identity is the id, and their status already says they are open. A thread
-        # migrated from a scene note stays an agenda of its scene, as the note was.
+        # migrated from a scene note stays an agenda of its scene while that scene runs; once the
+        # scene ends, its open question carries on (QA-411 K-2: it used to hang open, offered nowhere).
         legacy = select(TruthEventRecord.event_id).where(
             TruthEventRecord.campaign_id == str(campaign_id),
             or_(TruthEventRecord.event_key.like(f"{LEGACY_THREAD_KEY_PREFIX}:%"),
@@ -86,7 +87,13 @@ class WorldMomentumService:
             select(WorldThread).where(
                 WorldThread.campaign_id == str(campaign_id),
                 WorldThread.status.not_in(CLOSED_THREAD_STATUSES),
-                or_(WorldThread.opened_by_event_id.not_in(legacy), WorldThread.scene_id == str(scene_id)),
+                or_(
+                    WorldThread.opened_by_event_id.not_in(legacy),
+                    WorldThread.scene_id == str(scene_id),
+                    WorldThread.scene_id.in_(select(Scene.id).where(
+                        Scene.campaign_id == str(campaign_id), Scene.status != "active",
+                    )),
+                ),
             ).order_by(WorldThread.id)
         )).scalars():
             items.append({

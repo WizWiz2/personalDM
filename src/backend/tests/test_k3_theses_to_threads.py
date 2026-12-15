@@ -47,3 +47,20 @@ def test_the_curator_can_no_longer_write_facts_or_agendas():
         with pytest.raises(ValidationError):
             DesiredThesis(thesis_type=thesis_type, text="Что-то важное.")
     assert DesiredThesis(thesis_type="visual_state", text="Дым над крышами.").thesis_type == "visual_state"
+
+
+@pytest.mark.asyncio
+async def test_a_migrated_agenda_carries_on_after_its_scene_ends(db_session):
+    """QA-411 K-2: a thread bound to a finished scene hung 'open' forever, offered nowhere."""
+    from app.db.tables import Scene
+
+    cid, _, _, _, npc, _, scene = await _world(db_session)
+    scenes = SceneRepository(db_session)
+    other = (await scenes.create(cid, SceneCreate(title="Пристань"))).id
+    await scenes.create_thesis(scene, SceneThesisCreate(thesis_type=ThesisType.UNRESOLVED_BEAT, text=AGENDA,
+                                                        related_entity_ids=[npc]))
+    await migrate_legacy_theses(db_session, cid)
+    (await db_session.get(Scene, str(scene))).status = "completed"
+    await db_session.flush()
+
+    assert AGENDA in [item["source"] for item in await WorldMomentumService(db_session).threads(cid, other)]
