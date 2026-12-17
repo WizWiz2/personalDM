@@ -28,6 +28,8 @@ class GenerationRunRead(BaseModel):
     updated_at: datetime
     # Validated narration shown while the turn is still running; never canon.
     provisional_text: str | None = None
+    # The decided result of the running turn (typed outcomes), shown before the prose; never canon.
+    provisional_outcome: list[str] | None = None
 
     model_config = ConfigDict(from_attributes=True)
 

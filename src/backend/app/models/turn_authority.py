@@ -346,6 +346,12 @@ class TurnAuthority(BaseModel):
             refs["request_outcome"] = self.addressed_response.request_outcome.decision
         return refs
 
+    def outcome_preview(self) -> list[str]:
+        """What the player may know before the prose: executed results and observable consequences."""
+        lines = [step["outcome"] for step in self.executed_steps() if step["outcome"]]
+        lines += [line for line in self.observable_consequences if line]
+        return list(dict.fromkeys(" ".join(line.split()) for line in lines))[:6]
+
     def executed_steps(self) -> list[dict]:
         """Public view of what the executor did: the only step results prose must not overwrite."""
         steps = (self.action_sequence or {}).get("steps")

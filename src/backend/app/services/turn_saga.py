@@ -519,6 +519,10 @@ class TurnSaga:
             )
             await self._session.commit()
             prepared = True
+            # QA-412 R1: the result is decided and durable now; show it while the prose is written.
+            from app.services import provisional_narration
+
+            provisional_narration.publish_outcome(user_turn.id, authority.outcome_preview())
             stage_timings["preparation_ms"] = round((perf_counter() - phase_started) * 1000, 2)
             phase_started = perf_counter()
 

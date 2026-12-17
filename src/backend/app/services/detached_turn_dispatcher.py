@@ -78,6 +78,7 @@ class DetachedTurnDispatcher:
                 if cls._has_live_task(campaign_id):
                     return run.model_copy(update={
                         "provisional_text": provisional_narration.read(run.user_turn_id),
+                        "provisional_outcome": provisional_narration.read_outcome(run.user_turn_id),
                     })
                 from app.db.tables import GenerationRun
                 from app.services.generation_startup_recovery import _recover_run
@@ -97,6 +98,7 @@ class DetachedTurnDispatcher:
             if run.status == "running" and cls._has_live_task(campaign_id):
                 return run.model_copy(update={
                     "provisional_text": provisional_narration.read(run.user_turn_id),
+                    "provisional_outcome": provisional_narration.read_outcome(run.user_turn_id),
                 })
             return run
 

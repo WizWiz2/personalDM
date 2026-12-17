@@ -14,6 +14,8 @@ export interface GenerationRun {
   phase?: string | null
   /** Validated narration of the running turn; the published turn replaces it. */
   provisional_text?: string | null
+  // Decided result of the running turn, shown before the prose (typed outcomes, never canon).
+  provisional_outcome?: string[] | null
   created_at: string
   updated_at: string
 }
