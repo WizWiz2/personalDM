@@ -266,6 +266,8 @@ members (trust, hostility, an alliance, a debt someone now owes or has repaid), 
 relationship_changes. new: subject and object cast IDs, a stable relation_type and the new state.
 revise or end: ref of a [CURRENT RELATIONSHIPS] entry (revise also gives the new state). A paid debt
 ends its debt. A passing mood is not a relationship. Most turns change none ([]).
+A debt and its repayment deadline are one matter in two records: when this outcome ends the debt
+(or keeps the promise), review the thread of that same matter resolved, citing this act.
 world_initiative_due=true asks for a development while at least one thread remains active. outcome is one concrete observable development.
 Kinds: pressure (a thread tightens), information (news reaches the hero through existing
 communication), deadline (due_phase equals the clock phase; one-shot), npc_action (the
