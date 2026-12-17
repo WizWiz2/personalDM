@@ -8,12 +8,20 @@ from app.services.item_content_authority import revealed_item_contents
 
 
 async def take_units(session, introduction) -> str | None:
-    """Move typed units out of their source item by ID; fail closed when it lacks them."""
+    """Move typed units out of their source item by ID; fail closed when a known count lacks them.
+
+    A source whose count was never typed (a purse "with some change") is an uncounted reserve: the
+    units leave it and it stays uncounted. Failing there lost the whole turn (QA-412 N-2).
+    """
     if introduction.taken_from_item_id is None:
         return None
     source = await session.get(Item, str(introduction.taken_from_item_id))
-    held = source.quantity if source and source.quantity is not None else introduction.source_quantity_before
-    if held is None or introduction.quantity > held:
+    if source is None:
+        raise ValueError("Units can only be taken from an existing item")
+    held = source.quantity if source.quantity is not None else introduction.source_quantity_before
+    if held is None:
+        return source.entity_id
+    if introduction.quantity > held:
         raise ValueError("Units can only be taken from an item that typed-holds at least that many")
     source.quantity = held - introduction.quantity
     return source.entity_id

@@ -71,6 +71,23 @@ async def test_taking_more_than_the_source_holds_fails_closed(file_db):
             await TurnOutcomeMaterializer(session).materialize(_coin(w, purse, 3), source_turn_id=w.turn.id)
 
 
+@pytest.mark.asyncio
+async def test_an_uncounted_purse_can_still_pay_a_coin(file_db):
+    """QA-412 N-2: a purse whose count was never typed lost the whole turn on "give him a coin"."""
+    async with file_db() as session:
+        w = await _prepared_world(session)
+        purse = await _purse(session, w)  # no typed count, and the model gave no "before"
+        done = await TurnOutcomeMaterializer(session).materialize(_coin(w, purse, 1), source_turn_id=w.turn.id)
+        coin = await session.get(Item, str(done.introduced_item_ids[0]))
+        assert (coin.quantity, coin.split_from_item_id) == (1, str(purse.id))
+        assert (await session.get(Item, str(purse.id))).quantity is None  # still uncounted, not invented
+        await TurnOutcomeMaterializer(session).rollback(w.turn.id)
+        await session.commit()
+    async with file_db() as other:
+        assert await other.get(Entity, str(coin.entity_id)) is None
+        assert (await other.get(Item, str(purse.id))).quantity is None
+
+
 def test_a_split_requires_a_positive_count():
     with pytest.raises(ValueError):
         PlannedItemIntroduction(canonical_name="серебряк", evidence="серебряк на стойке", taken_from_item_id=uuid4())
