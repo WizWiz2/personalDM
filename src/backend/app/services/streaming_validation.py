@@ -15,6 +15,9 @@ from app.models.narration_validation import NarrationValidationResult
 # A validator call carries the full turn facts; batching keeps the call count low while the
 # last batch, the only one left after the stream ends, stays short.
 BATCH_CHARS = 240
+# The first finished sentence goes alone: it is what the player sees first, and a batch of half
+# the draft verified only ~0.5 s before publication (QA-412 R1).
+FIRST_BATCH_CHARS = 1
 
 ValidateBatch = Callable[[str, str], Awaitable[NarrationValidationResult]]
 
@@ -36,10 +39,12 @@ class StreamingValidation:
         validate: ValidateBatch,
         batch_chars: int | None = None,
         on_verified: Callable[[str], None] | None = None,
+        first_batch_chars: int | None = None,
     ):
         """``on_verified`` receives the prose up to the end of the leading run of passed batches."""
         self._validate = validate
         self._batch_chars = BATCH_CHARS if batch_chars is None else batch_chars
+        self._first_batch_chars = FIRST_BATCH_CHARS if first_batch_chars is None else first_batch_chars
         self._on_verified = on_verified
         self._text = ""
         self._dispatched = 0
@@ -55,7 +60,8 @@ class StreamingValidation:
     def feed(self, token: str) -> None:
         self._text += token
         cut = _last_sentence_end(self._text, self._dispatched)
-        if len(self._text[self._dispatched:cut].strip()) >= self._batch_chars:
+        threshold = self._batch_chars if self._tasks else self._first_batch_chars
+        if len(self._text[self._dispatched:cut].strip()) >= threshold:
             self._dispatch(cut)
 
     def _dispatch(self, cut: int) -> None:
@@ -104,4 +110,4 @@ class StreamingValidation:
             task.cancel()
 
 
-__all__ = ["BATCH_CHARS", "StreamingValidation"]
+__all__ = ["BATCH_CHARS", "FIRST_BATCH_CHARS", "StreamingValidation"]

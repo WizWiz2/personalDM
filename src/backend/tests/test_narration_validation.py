@@ -106,7 +106,10 @@ async def test_invalid_draft_is_repaired_before_delivery(
         NarrationValidator,
         "validate",
         new_callable=AsyncMock,
-        side_effect=[repair_required(), passed()],
+        # By content, not call count: the stream checks its first sentence on its own (QA-412 R1).
+        side_effect=lambda _selection, _messages, candidate, **_: (
+            repair_required() if "Ты решаешь довериться ему" in candidate else passed()
+        ),
     ):
         response = client.post(
             f"/api/campaigns/{campaign_id}/turns",

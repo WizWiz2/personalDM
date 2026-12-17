@@ -61,12 +61,26 @@ async def test_completed_sentences_are_validated_before_the_stream_ends():
 @pytest.mark.asyncio
 async def test_a_short_draft_is_one_whole_validation():
     calls = _Calls()
-    stream = StreamingValidation(calls, batch_chars=400)
+    stream = StreamingValidation(calls, batch_chars=400, first_batch_chars=400)
     for token in (FIRST, SECOND):
         stream.feed(token)
     result = await stream.finish(FIRST + SECOND)
     assert calls.calls == [((FIRST + SECOND).strip(), "")]
     assert result.verdict == "pass"
+
+
+@pytest.mark.asyncio
+async def test_the_first_sentence_is_checked_on_its_own():
+    """QA-412 R1: a first batch of half the draft left the verified prefix ~0.5 s before publish."""
+    calls = _Calls()
+    stream = StreamingValidation(calls)
+    stream.feed("Тихо. ")
+    stream.feed(SECOND[:20])
+    await asyncio.sleep(0)
+    assert calls.calls == [("Тихо.", "")]
+    stream.feed(SECOND[20:])
+    await stream.finish("Тихо. " + SECOND)
+    assert calls.calls[1] == (SECOND.strip(), "Тихо.")
 
 
 @pytest.mark.asyncio

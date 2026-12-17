@@ -54,5 +54,7 @@ async def test_only_the_replacement_sentence_is_revalidated(db_session, monkeypa
     )
     assert result.validation_status == "repaired"
     assert result.text.startswith((FIRST + REPLACEMENT).strip())
-    assert checks[0] == (draft, "")
-    assert checks[1:] == [(REPLACEMENT, FIRST.strip())]  # the rest already passed
+    # The first sentence is checked alone (QA-412 R1), the rest of the draft as one batch.
+    assert checks[0] == (FIRST.strip(), "")
+    assert checks[1] == (draft[len(FIRST.strip()):].strip(), FIRST.strip())
+    assert checks[2:] == [(REPLACEMENT, FIRST.strip())]  # the rest already passed

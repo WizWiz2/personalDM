@@ -179,7 +179,8 @@ def deterministic_narration_validator(request):
         else None
     )
 
-    async def bridge_authority_validation(_self, selection, authority, candidate_text, *, require_outcomes=False):
+    async def bridge_authority_validation(_self, selection, authority, candidate_text, *, require_outcomes=False,
+                                          context_prefix=""):
         legacy = NarrationValidator(None, None)
         checked = await legacy.validate(
             selection,
