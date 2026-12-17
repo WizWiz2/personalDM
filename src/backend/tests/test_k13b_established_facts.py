@@ -157,3 +157,5 @@ def test_each_kind_of_change_has_one_channel():
     assert "owes the hero" not in prompt
     assert "A promise, errand or pending agreement is a thread" in prompt
     assert "A bond between two people (a debt, an alliance, a rivalry) is a relationship" in prompt
+    # QA-412 N-1: a debt is a relationship plus the thread of its deadline; both end together.
+    assert "review the thread of that same matter resolved" in prompt
