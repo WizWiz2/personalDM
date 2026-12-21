@@ -366,3 +366,11 @@ async def test_addressed_dialogue_combines_planning_until_a_world_thread_is_due(
         assert metadata["outcome_owner"] == "combined_dialogue"
         assert plan.addressed_response.speaker_id == npc
         assert guidance in plan.narration_guidance
+
+
+def test_item_state_projection_keeps_a_third_person_campaign_out_of_second_person():
+    """QA-412 N-4: the degraded/narrowed outcome addressed a third-person hero as «ты»."""
+    auth = _auth().model_copy(update={"narrative_person": "third", "target_location_path": ["Двор", "Подклеть"]})
+    text = NarrationPublicationGuard.render_item_states(auth)
+    assert "«Подклеть»" in text
+    assert "Ты " not in text

@@ -50,7 +50,7 @@ class NarrationRefused(RuntimeError):
 NARROWED_CONTRACT = (
     "[NARROWED CONTRACT]\nThe previous narration was rejected: {reason}\n"
     "Narrate ONLY the confirmed outcomes below, in your own voice and style as this master, "
-    "second person, in Russian. Add no new people, objects, places, facts or player actions.\n"
+    "in the campaign's narrative_person, in Russian. Add no new people, objects, places, facts or player actions.\n"
     "CONFIRMED OUTCOMES:\n{contract}"
 )
 

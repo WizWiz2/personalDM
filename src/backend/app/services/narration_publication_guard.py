@@ -136,7 +136,7 @@ class NarrationPublicationGuard:
             if step["status"] == "completed":
                 cls._append_unique(parts, step["outcome"])
         if authority.target_location_path:
-            parts.append(f"Ты находишься здесь: {authority.target_location_path[-1]}.")
+            parts.append(f"Текущее место — «{authority.target_location_path[-1]}».")
         for state in authority.item_states:
             if state.owner_id:
                 parts.append(f"{state.name}. Владелец: {state.owner_name or 'не уточнён'}.")
