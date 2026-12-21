@@ -368,3 +368,24 @@ async def test_undo_of_a_later_turn_keeps_earlier_world_initiative(db_session: A
     lana = await db_session.get(Character, str(npc.id))
     await db_session.refresh(lana)
     assert lana.current_location_id == str(destination.id)
+
+
+@pytest.mark.asyncio
+async def test_undo_removes_the_event_row_of_its_reverted_truth_event(db_session: AsyncSession):
+    """QA-412 N-3: the 'world_thread_changes' row outlived the undo of the turn that wrote it."""
+    from app.db.tables import Event
+    from app.models.turn_authority import OpenedThread
+    from app.services.world_initiative_ledger import WorldInitiativeLedger
+
+    cid, _player, scene, user, assistant = await _base_turn(db_session)
+    await WorldInitiativeLedger(db_session).record(TurnAuthority(
+        campaign_id=cid, trigger_turn_id=user.id, player_input=user.content,
+        source_scene_id=scene.id, target_scene_id=scene.id,
+        opened_threads=[OpenedThread(summary="Дежурный обещал позвать мастера.")],
+    ), assistant.id)
+    await db_session.commit()
+    assert await db_session.scalar(select(Event.id).where(Event.event_type == "world_thread_changes"))
+
+    assert await TurnUndoService(db_session).undo_last_pair(cid)
+    await db_session.commit()
+    assert await db_session.scalar(select(Event.id).where(Event.event_type == "world_thread_changes")) is None
