@@ -220,6 +220,14 @@ def _repair_required() -> NarrationValidationResult:
     )
 
 
+async def _judge_by_content(_selection, _authority, candidate, **_kwargs) -> NarrationValidationResult:
+    """Each batch carries only the violations committed in its own sentences."""
+    violations = [item for item in _repair_required().violations if item.evidence in candidate]
+    if not violations:
+        return _passed()
+    return _repair_required().model_copy(update={"violations": violations})
+
+
 async def _intro_narrator(messages, *args, **kwargs):
     yield INTRO_TEXT
 
@@ -526,7 +534,8 @@ async def test_golden_playthrough_preserves_agency_space_and_memory(
             TurnAuthorityValidator,
             "validate",
             new_callable=AsyncMock,
-            side_effect=[_repair_required(), _passed()],
+            # By content, not call count: the stream checks its first sentence on its own (QA-412 R1).
+            side_effect=_judge_by_content,
         ),
         patch.object(
             MemoryScribe,
