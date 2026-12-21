@@ -165,7 +165,10 @@ class _RejectingRouter:
         response_model,
     ):
         self.calls += 1
-        return {"violations": [{"violation_type": "player_agency", "sentence": "S1"}]}
+        # Judge by content: every batch anchors its own sentences, so cite the hero's sentence there.
+        anchors = json.loads(messages[-1].content.rsplit("[SENTENCE ANCHORS]\n", 1)[1])
+        return {"violations": [{"violation_type": "player_agency", "sentence": anchor}
+                               for anchor, sentence in anchors.items() if "Рэт" in sentence]}
 
 
 class _BadNarratorProvider:
@@ -236,8 +239,9 @@ async def test_second_semantic_reject_gets_narrowed_contract_then_refuses(
             narrator_selection=narrator_selection,
             authority=authority,
         )
-    # The narrowed narrator repeated the already-rejected repair verbatim.
-    assert router.calls == 2
+    # Clean first sentence, rejected hero sentence, rejected repair; the narrowed narrator then
+    # repeated the already-rejected repair verbatim, which is refused without a new check.
+    assert router.calls == 3
 
 
 class _TruncateThenContinueProvider:
