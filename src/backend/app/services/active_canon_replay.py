@@ -274,11 +274,8 @@ class ActiveCanonReplayService:
             )
         )
 
-        # A TE2 event keeps its legacy row only while it is active: undo reverts the record, and its
-        # row must go with it (QA-412 N-3: 'world_thread_changes' outlived its undone turn).
         truth_event_ids = select(TruthEventRecord.event_id).where(
-            TruthEventRecord.campaign_id == str(campaign_id),
-            TruthEventRecord.status == "active",
+            TruthEventRecord.campaign_id == str(campaign_id)
         )
         await self._session.execute(
             delete(Event).where(
