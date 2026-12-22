@@ -55,6 +55,9 @@ async def close_model_clients() -> None:
             await client._client.__aexit__(None, None, None)
 
 
+_TYPED_SCHEMA_KEYS = {"type", "anyOf", "oneOf", "allOf", "$ref", "enum", "const"}
+
+
 class LLMProviderError(RuntimeError):
     """Raised when a provider request cannot produce a usable model response."""
 
@@ -351,6 +354,10 @@ class LLMProvider:
         if not isinstance(schema, dict):
             return schema
         result = {key: cls._strict_schema(value) for key, value in schema.items()}
+        # A node that names no type is refused by the provider with HTTP 400 (QA-413 D-1).
+        for node in [*result.get("properties", {}).values(), result.get("items")]:
+            if isinstance(node, dict) and not _TYPED_SCHEMA_KEYS & node.keys():
+                raise ValueError("strict decoding cannot express an untyped value")
         if result.get("type") == "object":
             if result.get("additionalProperties") is not False:
                 raise ValueError("strict decoding cannot express an open object")

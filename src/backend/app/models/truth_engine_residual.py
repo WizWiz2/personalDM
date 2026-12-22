@@ -35,7 +35,8 @@ class ResidualFluentObservation(BaseModel):
     )
     subject_ref: str = Field(min_length=1, max_length=48)
     semantic_description: str = Field(min_length=1, max_length=1200)
-    value: Any
+    # A typed scalar: strict decoding refuses an untyped value (QA-413 D-1).
+    value: str | int | float | bool
     description: str = Field(min_length=1, max_length=1600)
     evidence: str | None = Field(default=None, max_length=1600)
     cardinality_hint: Literal["single", "multi"] | None = None
