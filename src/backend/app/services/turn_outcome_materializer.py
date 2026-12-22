@@ -140,6 +140,11 @@ class TurnOutcomeMaterializer:
                 if authority.addressed_response:
                     authority.addressed_response.speaker_id = character.id
             known_names.add(key)
+            authority.relationship_changes = [
+                change.bind_newcomer(character.id)
+                if change.newcomer_name and identity_key(change.newcomer_name) == key else change
+                for change in authority.relationship_changes
+            ]
 
         item_ids: list[UUID] = []
         disclosed_contents = (await revealed_item_contents(self._session, authority.campaign_id)

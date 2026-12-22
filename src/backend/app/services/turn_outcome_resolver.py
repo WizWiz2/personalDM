@@ -602,15 +602,20 @@ def _bound_fact_claims(
 
 def _bound_relationship_changes(
     drafts: list[RelationshipChangeDraft], relations: dict[str, dict], cast: set[str],
+    newcomer_name: str | None = None,
 ) -> list[RelationshipChange]:
-    """A new relationship between two distinct cast IDs; a revision/end of one current row, once."""
+    """A new relationship between two distinct cast IDs (one may be this turn's single newcomer);
+    a revision/end of one current row, once."""
     changes, touched = [], set()
+    sides = cast | ({"newcomer"} if newcomer_name else set())
     for draft in drafts:
         if draft.op == "new":
-            if draft.subject not in cast or draft.object not in cast or draft.subject == draft.object:
+            if draft.subject not in sides or draft.object not in sides or draft.subject == draft.object:
                 continue
+            bound = {side: None if value == "newcomer" else UUID(value)
+                     for side, value in (("subject_id", draft.subject), ("object_id", draft.object))}
             changes.append(RelationshipChange(
-                op="new", subject_id=UUID(draft.subject), object_id=UUID(draft.object),
+                op="new", **bound, newcomer_name=newcomer_name if None in bound.values() else None,
                 relation_type=_compact(draft.relation_type), description=_compact(draft.description)))
             continue
         row = relations.get(draft.ref)
@@ -954,7 +959,8 @@ def _outcome_wire_model(
     )
 
     # Relationships bind cast IDs; an existing one is chosen by its catalog ref, never by its wording.
-    cast_ids = tuple(known_cast or ())
+    # "newcomer" is this turn's single introduction (QA-413 D-4: a loan from the hostess met this turn).
+    cast_ids = tuple(known_cast or ()) + (("newcomer",) if allow_introductions else ())
     relation_model = create_model(
         "BoundRelationshipChange", __base__=RelationshipChangeDraft,
         ref=((Literal[tuple(relations)] if relations else type(None)) | None, None),
@@ -1766,9 +1772,11 @@ class TurnOutcomeResolver:
                   and not threads[key].get("due_phase")]
             decision.established_facts = _bound_fact_claims(
                 draft.established_facts, fact_slots or {}, {**(known_places or {}), **(known_cast or {})})
-            decision.relationship_changes = _bound_relationship_changes(
-                draft.relationship_changes, relations or {}, set(known_cast or ()))
             decision = self._normalize_temporary_identities(decision)
+            met = [npc.canonical_name for npc in decision.npc_introductions if not npc.sent_for]
+            decision.relationship_changes = _bound_relationship_changes(
+                draft.relationship_changes, relations or {}, set(known_cast or ()),
+                met[0] if len(met) == 1 else None)
             self.audit.append(
                 {
                     "phase": "outcome",

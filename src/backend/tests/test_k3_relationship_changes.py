@@ -65,8 +65,12 @@ def test_relationship_changes_bind_cast_ids_and_catalog_refs():
                 {"op": "revise", "ref": "R1"}):
         with pytest.raises(ValidationError):
             wire.model_validate({**base, "relationship_changes": [bad]})
-    assert _outcome_wire_model(0, known_cast={hero: "Вера"}).model_json_schema()[
+    alone = {hero: "Вера"}
+    assert _outcome_wire_model(0, known_cast=alone, allow_introductions=False).model_json_schema()[
         "properties"]["relationship_changes"]["maxItems"] == 0
+    # QA-413 D-4: a bond with the person met this turn is typed through "newcomer".
+    assert _outcome_wire_model(0, known_cast=alone).model_json_schema()[
+        "properties"]["relationship_changes"]["maxItems"] == 4
 
 
 @pytest.mark.asyncio
@@ -96,3 +100,35 @@ async def test_resolver_resolves_refs_to_rows_and_drops_self_relations():
     assert [(item.op, item.relationship_id, item.subject_id, item.relation_type)
             for item in decision.relationship_changes] == [
         ("end", row_id, hero, "долг"), ("new", None, npc, "доверие")]
+
+
+@pytest.mark.asyncio
+async def test_a_loan_from_the_person_met_this_turn_becomes_a_debt_with_them(db_session):
+    """QA-413 D-4: «попрошу у хозяйки в долг медяк» with the hostess introduced this turn wrote no debt."""
+    from app.models.turn_authority import PlannedNpcIntroduction
+    from app.services.turn_outcome_materializer import TurnOutcomeMaterializer
+    from app.services.turn_outcome_resolver import _bound_relationship_changes
+    from app.services.relationship_ledger import record_relationship_changes
+    from app.services.turn_outcome_resolver import RelationshipChangeDraft
+
+    cid, _, _, hero, _, _, scene = await _world(db_session)
+    draft = RelationshipChangeDraft(op="new", subject=str(hero), object="newcomer", relation_type="долг",
+                                    description="должна хозяйке медяк до полудня")
+    assert _bound_relationship_changes([draft], {}, {str(hero)}) == []  # no newcomer this turn
+    [change] = _bound_relationship_changes([draft], {}, {str(hero)}, "Хозяйка таверны")
+
+    turns = TurnRepository(db_session)
+    user = await turns.create(cid, TurnCreate(role="user", content="Одолжи медяк.", scene_id=scene))
+    assistant = await turns.create(cid, TurnCreate(role="assistant", content="Ответ.", scene_id=scene,
+                                                   parent_turn_id=user.id))
+    authority = TurnAuthority(
+        campaign_id=cid, trigger_turn_id=user.id, player_input=user.content, target_scene_id=scene,
+        allowed_new_npcs=[PlannedNpcIntroduction(canonical_name="Хозяйка таверны", role="хозяйка",
+                                                 reason="Стоит за стойкой.")],
+        relationship_changes=[change],
+    )
+    materialized = await TurnOutcomeMaterializer(db_session).materialize(authority, source_turn_id=assistant.id)
+    assert await record_relationship_changes(db_session, authority, assistant.id) == 1
+    await db_session.commit()
+    [row] = await RelationshipRepository(db_session).get_for_character(hero)
+    assert (row.relation_type, str(row.object_id)) == ("долг", str(materialized.introduced_character_ids[0]))

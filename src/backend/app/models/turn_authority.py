@@ -135,8 +135,10 @@ class RelationshipChange(BaseModel):
     """A relationship (incl. a debt) this outcome starts, revises or ends; an existing one by row ID."""
     op: Literal["new", "revise", "end"]
     relationship_id: UUID | None = None
-    subject_id: UUID
-    object_id: UUID
+    # None only for this turn's newcomer, who receives an ID when materialized.
+    subject_id: UUID | None = None
+    object_id: UUID | None = None
+    newcomer_name: str | None = Field(default=None, max_length=120)
     relation_type: str = Field(min_length=1, max_length=100)
     description: str = Field(min_length=1, max_length=300)
 
@@ -144,7 +146,14 @@ class RelationshipChange(BaseModel):
     def existing_by_id(self):
         if (self.op == "new") != (self.relationship_id is None):
             raise ValueError("revise/end name an existing relationship ID; new names none")
+        unbound = (self.subject_id is None) + (self.object_id is None)
+        if unbound != (1 if self.newcomer_name and self.op == "new" else 0):
+            raise ValueError("only one side of a new relationship may be this turn's newcomer")
         return self
+
+    def bind_newcomer(self, entity_id: UUID) -> "RelationshipChange":
+        side = "subject_id" if self.subject_id is None else "object_id"
+        return self.model_copy(update={side: entity_id, "newcomer_name": None})
 
 
 class CanonEntry(BaseModel):

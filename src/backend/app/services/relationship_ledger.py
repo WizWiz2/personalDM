@@ -53,6 +53,7 @@ async def record_relationship_changes(session: AsyncSession, authority: TurnAuth
                        "relationship_id": str(change.relationship_id) if change.relationship_id else None},
         })
         for change in authority.relationship_changes
+        if change.subject_id and change.object_id  # a newcomer who did not materialize has no bond
     ]
     repo = ProposedChangeRepository(session)
     for proposal in await repo.create_batch(assistant_turn_id, proposals):
