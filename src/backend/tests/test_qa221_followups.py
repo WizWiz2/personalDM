@@ -182,3 +182,37 @@ async def test_reading_result_is_a_durable_executed_outcome_not_a_renderer_inven
     ]))
     assistant = await TurnRepository(db_session).create(cid, TurnCreate(role="assistant", content=result, scene_id=scene, parent_turn_id=user.id))
     assert result in await completed_world_outcomes(db_session, cid, assistant.id)
+
+
+@pytest.mark.asyncio
+async def test_placing_an_item_this_turn_already_set_down_refines_where_it_lies(db_session):
+    """QA-413 D-4: «кладу медяк перед хозяйкой… оставляю на стойке» blocked its second place, and the
+    blocked step dropped the repayment's thread closure."""
+    cid, _, _, hero, _, letter, scene = await _world(db_session)
+    item = await db_session.get(Item, str(letter))
+    item.current_owner_id, item.current_location_id = str(hero), None
+    await db_session.flush()
+    user = await TurnRepository(db_session).create(cid, TurnCreate(role="user", content="Кладу письмо и оставляю на стойке.", scene_id=scene))
+    report = await ActionSequenceExecutor(db_session).execute(cid, scene, user.id, ActionSequencePlan(steps=[
+        ActionStepPlan(action_type="inventory", intent="Кладу письмо.", resolution="auto_success",
+                       item_id=letter, inventory_operation="place", item_placement_detail="Перед хозяйкой"),
+        ActionStepPlan(action_type="inventory", intent="Оставляю на стойке.", resolution="auto_success",
+                       item_id=letter, inventory_operation="place", item_placement_detail="На стойке"),
+    ]))
+    assert [step.status for step in report.steps] == ["completed", "completed"]
+    assert item.current_owner_id is None and item.placement_detail == "На стойке"
+
+
+@pytest.mark.asyncio
+async def test_placing_an_item_lying_elsewhere_stays_blocked(db_session):
+    cid, _, elsewhere, _, _, letter, scene = await _world(db_session)
+    item = await db_session.get(Item, str(letter))
+    item.current_owner_id, item.current_location_id = None, str(elsewhere)
+    await db_session.flush()
+    user = await TurnRepository(db_session).create(cid, TurnCreate(role="user", content="Кладу письмо на стол.", scene_id=scene))
+    report = await ActionSequenceExecutor(db_session).execute(cid, scene, user.id, ActionSequencePlan(steps=[
+        ActionStepPlan(action_type="inventory", intent=user.content, resolution="auto_success",
+                       item_id=letter, inventory_operation="place", item_placement_detail="На столе"),
+    ]))
+    assert report.steps[0].status == "blocked"
+    assert item.current_location_id == str(elsewhere)

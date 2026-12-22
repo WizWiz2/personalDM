@@ -405,7 +405,14 @@ class ActionSequenceExecutor:
         elif operation in {"drop", "place"}:
             # F26: a "place" or "drop" plan cannot move an object merely because
             # the planner can refer to its ID. Only the current holder can release it.
-            if item.current_owner_id != actor_id:
+            # An item already lying free here is only set down more exactly, like a reposition
+            # (QA-413 D-4: «кладу медяк… оставляю на стойке» blocked its second place).
+            set_down_more_exactly = (
+                operation == "place" and (getattr(step, "item_placement_detail", None) or "").strip()
+                and item.current_owner_id is None and location_id is not None
+                and item.current_location_id == str(location_id)
+            )
+            if item.current_owner_id != actor_id and not set_down_more_exactly:
                 raise InventoryExecutionError("Cannot place an item the player does not hold")
             if not location_id:
                 raise InventoryExecutionError("Cannot place an item in a scene without a location")
