@@ -16,7 +16,7 @@ from app.models.player_intent import (
     PlayerIntentContract,
     TurnOutcomeDecision,
 )
-from app.models.turn_authority import PlannedNpcIntroduction
+from app.models.turn_authority import NewcomerItemHandoff, PlannedNpcIntroduction
 from app.services.entity_identity import identity_key
 from app.services.item_state_authority import load_item_states
 from app.services.scene_state_service import SceneStateService
@@ -622,6 +622,7 @@ class ActionPlanCompiler:
         # local giver may transfer an existing registered item only via an
         # executed receipt; never via an asynchronous Scribe suggestion.
         deferred_effects: list[ActionStepPlan] = []
+        newcomer_handoffs: list[NewcomerItemHandoff] = []
 
         def existing_inventory(item_id, source_index):
             return next((step for step in steps if step.item_id == item_id
@@ -711,6 +712,13 @@ class ActionPlanCompiler:
                 if request and request.operation in {"take", "store"}:
                     continue  # the accepted request already compiles its exact handoff once
             giving_step = existing_inventory(handoff.item_id, handoff.after_action_index)
+            if handoff.newcomer_name:
+                # The person met this turn receives it once materialized, by the same executor.
+                if giving_step is None:
+                    newcomer_handoffs.append(NewcomerItemHandoff(
+                        item_id=handoff.item_id, newcomer_name=handoff.newcomer_name,
+                        evidence=handoff.evidence, after_action_index=handoff.after_action_index))
+                continue
             if giving_step is not None:
                 if giving_step.resolution != "auto_success":
                     raise PlanContractError("Accepted offer contradicts an uncompleted inventory act")
@@ -805,6 +813,7 @@ class ActionPlanCompiler:
             opened_threads=decision.opened_threads,
             established_facts=decision.established_facts,
             relationship_changes=decision.relationship_changes,
+            newcomer_item_handoffs=newcomer_handoffs,
             addressed_response_requested=addressed,
             personal_name_revealed=False,
             identity_reveal_requested=contract.identity_reveal_requested,

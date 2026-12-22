@@ -33,7 +33,7 @@ from app.services.scene_transition_executor import (
     _destination_profile,
     release_transition_target,
 )
-from app.services.turn_planner import ActionSequencePlan
+from app.services.turn_planner import ActionSequencePlan, ActionStepPlan
 
 
 class InventoryExecutionError(RuntimeError):
@@ -336,6 +336,39 @@ class ActionSequenceExecutor:
         sequence.final_scene_id = (
             str(current_scene_id) if current_scene_id else None
         )
+        await self._session.flush()
+        return await self.get(UUID(sequence.id))
+
+    async def append_inventory_steps(
+        self, sequence_id: UUID, steps: list[ActionStepPlan],
+    ) -> ActionSequenceExecution:
+        """Steps whose recipient exists only after this turn's materialization (QA-413 D-3), run by
+        the same inventory rules in the same prepared sequence, so rollback and undo cover them."""
+        sequence = await self._session.get(ActionSequence, str(sequence_id))
+        if not sequence or sequence.status != "prepared":
+            raise ValueError("Only a prepared action sequence can receive more steps")
+        scene_id = UUID(sequence.final_scene_id) if sequence.final_scene_id else None
+        index = sequence.planned_steps
+        for step in steps:
+            db_step = ActionStep(
+                sequence_id=sequence.id, step_index=index, source_action_index=step.source_action_index,
+                action_type="inventory", intent=step.intent, resolution=step.resolution,
+                safe_mundane=step.safe_mundane, status="planned", observable_outcome=step.observable_outcome,
+                source_scene_id=sequence.final_scene_id, target_scene_id=sequence.final_scene_id,
+            )
+            self._session.add(db_step)
+            try:
+                await self._apply_inventory_step(
+                    UUID(sequence.campaign_id), scene_id, UUID(sequence.trigger_turn_id), step, db_step)
+                db_step.status = "completed"
+                sequence.completed_steps += 1
+                await merge_units(self._session, await self._session.get(Item, str(step.item_id)))
+            except InventoryExecutionError as exc:
+                db_step.status = "blocked"
+                db_step.observable_outcome = None
+                db_step.blocking_reason = db_step.public_blocking_reason = exc.public_reason
+            index += 1
+        sequence.planned_steps = index
         await self._session.flush()
         return await self.get(UUID(sequence.id))
 

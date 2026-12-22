@@ -131,6 +131,14 @@ class FactClaim(BaseModel):
         return self
 
 
+class NewcomerItemHandoff(BaseModel):
+    """A player's item accepted by the person met this turn: given once that person has an ID."""
+    item_id: UUID
+    newcomer_name: str = Field(min_length=2, max_length=120)
+    evidence: str = Field(min_length=5, max_length=500)
+    after_action_index: int | None = Field(default=None, ge=0, le=7)
+
+
 class RelationshipChange(BaseModel):
     """A relationship (incl. a debt) this outcome starts, revises or ends; an existing one by row ID."""
     op: Literal["new", "revise", "end"]
@@ -226,6 +234,7 @@ class TurnAuthority(BaseModel):
     opened_threads: list[OpenedThread] = Field(default_factory=list, max_length=1)
     established_facts: list[FactClaim] = Field(default_factory=list, max_length=4)
     relationship_changes: list[RelationshipChange] = Field(default_factory=list, max_length=4)
+    newcomer_item_handoffs: list[NewcomerItemHandoff] = Field(default_factory=list, max_length=4)
     allowed_existing_npc_arrivals: list[ExistingNpcArrival] = Field(default_factory=list)
     object_names: list[str] = Field(default_factory=list)
     item_states: list[ItemStateSnapshot] = Field(default_factory=list)
@@ -511,4 +520,4 @@ class TurnAuthority(BaseModel):
         return {key: value for key, value in payload.items() if value not in (None, "", [], {})}
 
 
-__all__ = ["CanonEntry", "RelationshipChange", "ExistingNpcArrival", "FactClaim", "FactSlotDefinition", "PlannedItemIntroduction", "PlannedNpcIntroduction", "PlannedWorldMove", "TurnAuthority"]
+__all__ = ["CanonEntry", "RelationshipChange", "ExistingNpcArrival", "FactClaim", "FactSlotDefinition", "NewcomerItemHandoff", "PlannedItemIntroduction", "PlannedNpcIntroduction", "PlannedWorldMove", "TurnAuthority"]

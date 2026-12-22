@@ -282,10 +282,18 @@ class PlayerItemHandoff(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
     item_id: UUID
-    recipient_id: UUID
+    # None only for the person met this turn (newcomer_name), who has no ID until materialized.
+    recipient_id: UUID | None = None
+    newcomer_name: str | None = Field(default=None, max_length=120)
     offer_evidence: str = Field(min_length=5, max_length=500)
     evidence: str = Field(min_length=5, max_length=500)
     after_action_index: int | None = Field(default=None, ge=0, le=7)
+
+    @model_validator(mode="after")
+    def one_recipient(self):
+        if (self.recipient_id is None) == (self.newcomer_name is None):
+            raise ValueError("a handoff has a cast recipient or this turn's newcomer, not both")
+        return self
 
 
 class TurnOutcomeDecision(BaseModel):

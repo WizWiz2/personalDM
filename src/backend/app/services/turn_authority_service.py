@@ -391,6 +391,7 @@ class TurnAuthorityService:
             opened_threads=list(plan.opened_threads) if thread_changes_hold else [],
             established_facts=list(plan.established_facts) if thread_changes_hold else [],
             relationship_changes=list(plan.relationship_changes) if thread_changes_hold else [],
+            newcomer_item_handoffs=list(plan.newcomer_item_handoffs) if plan else [],
         )
 
         # The beat grant is the single source of NPC response: the /talk listener, else, when the

@@ -145,6 +145,7 @@ class TurnOutcomeMaterializer:
                 if change.newcomer_name and identity_key(change.newcomer_name) == key else change
                 for change in authority.relationship_changes
             ]
+            await self._give_to_newcomer(authority, key, character.id)
 
         item_ids: list[UUID] = []
         disclosed_contents = (await revealed_item_contents(self._session, authority.campaign_id)
@@ -272,6 +273,28 @@ class TurnOutcomeMaterializer:
         ) for kind, entity_id, scene, previous in rows)
         await self._session.flush()
         return delta
+
+    async def _give_to_newcomer(self, authority: TurnAuthority, key: str, character_id: UUID) -> None:
+        """The hero's accepted offer to the person met this turn becomes the same executor receipt
+        a present recipient gets (QA-413 D-3: the coin for the boy stayed in the hero's hand)."""
+        from app.services.action_sequence_executor import ActionSequenceExecutor
+        from app.services.turn_planner import ActionStepPlan
+
+        handoffs = [h for h in authority.newcomer_item_handoffs if identity_key(h.newcomer_name) == key]
+        sequence_id = (authority.action_sequence or {}).get("sequence_id")
+        if not handoffs or not sequence_id:
+            return
+        execution = await ActionSequenceExecutor(self._session).append_inventory_steps(UUID(str(sequence_id)), [
+            ActionStepPlan(
+                source_action_index=handoff.after_action_index, action_type="inventory",
+                intent="Передать предложенный предмет согласившемуся NPC", resolution="auto_success",
+                observable_outcome=handoff.evidence, item_id=handoff.item_id,
+                inventory_operation="give", inventory_target_id=character_id,
+            )
+            for handoff in handoffs
+        ])
+        authority.action_sequence = execution.model_dump(mode="json")
+        authority.newcomer_item_handoffs = [h for h in authority.newcomer_item_handoffs if h not in handoffs]
 
     async def _create(self, authority: TurnAuthority, introduction, source_turn_id: UUID):
         # An undone NPC introduction can be re-published in a new turn.

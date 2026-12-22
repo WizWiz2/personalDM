@@ -748,7 +748,9 @@ def _outcome_wire_model(
         player_items = tuple(str(item.item_id) for item in handoff_states
                              if str(item.owner_id) == controlled_id)
         npc_handoffs_allowed = bool(npc_items)
-        player_handoffs_allowed = bool(player_items and recipients)
+        # "newcomer" is the person met this turn (QA-413 D-3: a coin for the boy who just came up).
+        handoff_recipients = (*recipients, "newcomer") if allow_introductions else recipients
+        player_handoffs_allowed = bool(player_items and handoff_recipients)
 
         class ReferencedNpcHandoff(NpcItemHandoff):
             item_id: Literal[tuple(npc_items)] if npc_items else type(None)
@@ -762,7 +764,7 @@ def _outcome_wire_model(
 
         class ReferencedPlayerHandoff(PlayerItemHandoff):
             item_id: Literal[player_items] if player_items else type(None)
-            recipient_id: Literal[recipients] if recipients else type(None)
+            recipient_id: Literal[handoff_recipients] if handoff_recipients else type(None)
 
         npc_handoff_model = ReferencedNpcHandoff
         player_handoff_model = ReferencedPlayerHandoff
@@ -1369,7 +1371,9 @@ def normalize_outcome_draft(
                 item.model_dump(mode="json") for item in draft.npc_item_handoffs
             ],
             "player_item_handoffs": [
-                item.model_dump(mode="json") for item in draft.player_item_handoffs
+                {**item.model_dump(mode="json"), "recipient_id": None, "newcomer_name": "newcomer"}
+                if str(item.recipient_id) == "newcomer" else item.model_dump(mode="json")
+                for item in draft.player_item_handoffs
             ],
             "item_revelations": [item.model_dump(mode="json") for item in draft.item_revelations],
             "place_introductions": [
@@ -1774,9 +1778,13 @@ class TurnOutcomeResolver:
                 draft.established_facts, fact_slots or {}, {**(known_places or {}), **(known_cast or {})})
             decision = self._normalize_temporary_identities(decision)
             met = [npc.canonical_name for npc in decision.npc_introductions if not npc.sent_for]
+            newcomer = met[0] if len(met) == 1 else None
             decision.relationship_changes = _bound_relationship_changes(
-                draft.relationship_changes, relations or {}, set(known_cast or ()),
-                met[0] if len(met) == 1 else None)
+                draft.relationship_changes, relations or {}, set(known_cast or ()), newcomer)
+            decision.player_item_handoffs = [
+                handoff.model_copy(update={"newcomer_name": newcomer}) if handoff.newcomer_name else handoff
+                for handoff in decision.player_item_handoffs if newcomer or not handoff.newcomer_name
+            ]
             self.audit.append(
                 {
                     "phase": "outcome",
