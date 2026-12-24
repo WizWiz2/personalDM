@@ -55,6 +55,14 @@ NARROWED_CONTRACT = (
 )
 
 
+# What the player has already read stays: a rewrite only continues it (QA-413 D-2).
+SHOWN_OPENING = (
+    "\n\n[ALREADY SHOWN TO THE PLAYER]\n{opening}\n"
+    "The player has already read this opening; it stays verbatim. Write only the narration that "
+    "continues it, without repeating it."
+)
+
+
 SENTENCE_REPAIR_INSTRUCTION = (
     "\n\nВерни только замену указанного предложения в поле replacement. "
     "Остальные предложения движок сохранит дословно."
@@ -467,6 +475,10 @@ class AuthorityNarrationPipeline:
         # A sentence that fails mid-stream is repaired and re-judged while the narrator keeps
         # writing; the result is used only if the finished draft needs exactly that repair.
         eager: dict[str, asyncio.Task] = {}
+        shown = [""]  # the verified prefix the player has already seen
+
+        def opening_of(text: str) -> str:
+            return shown[0] if shown[0] and text.startswith(shown[0]) else ""
 
         async def repair_early(fragment: str, before: str, partial: str, result: NarrationValidationResult):
             repair_provider = LLMProvider()  # the narrator's provider is still streaming
@@ -512,6 +524,7 @@ class AuthorityNarrationPipeline:
                 # Decoder noise and model notes are caught on the whole draft later; never show them.
                 if not (foreign_script_intrusions(prefix, script_references) or leaked_meta_lines(prefix)):
                     provisional_narration.publish(trigger_turn_id, prefix)
+                    shown[0] = prefix
 
             streaming = StreamingValidation(validate_batch, on_verified=show_verified)
             self._token_sink = streaming.feed
@@ -550,7 +563,8 @@ class AuthorityNarrationPipeline:
                 beat=beat,
             )
 
-        async def narrow(reason: str, attempts: int, rejected: NarrationValidationResult | None = None):
+        async def narrow(reason: str, attempts: int, rejected: NarrationValidationResult | None = None,
+                         opening: str = ""):
             """The typed outcome is a contract for one more narrator pass, never a publication."""
             record_decision("repair", "narrowed_contract", {"strategy": "narrowed_contract", "reason": reason[:500]},
                             role=ModelRole.NARRATOR.value)
@@ -565,15 +579,19 @@ class AuthorityNarrationPipeline:
             try:
                 text, _, _ = await self._narrate(
                     [*narrator_messages, ChatMessage(role="user", content=NARROWED_CONTRACT.format(
-                        reason=f"{reason[:600]}\n{corrections[:800]}".rstrip(), contract=contract))],
+                        reason=f"{reason[:600]}\n{corrections[:800]}".rstrip(), contract=contract)
+                        + (SHOWN_OPENING.format(opening=opening) if opening else ""))],
                     narrator_selection, authority, temperature=settings.NARRATION_REPAIR_TEMPERATURE,
                     diagnostic_reason="narrowed_narration",
                 )
             except LLMProviderError as exc:
                 return await recover(f"{reason}; narrowed narrator failed: {exc}", attempts + 1, run)
+            if opening:
+                text = f"{opening} {text.strip()}"
             if not (foreign_script_intrusions(text, script_references) or leaked_meta_lines(text)
                     or await self._repeats(campaign_id, text)):
-                result = await check_candidate(text, attempts + 1)
+                result = await check_candidate(
+                    text, attempts + 1, (len(opening) + 1, len(text)) if opening else None)
                 if result.verdict == "pass":
                     return await accepted(text, "repaired", attempts + 1, reason=reason,
                                           validation=result, narrowed=True)
@@ -694,6 +712,12 @@ class AuthorityNarrationPipeline:
                     replaced_span = (start, start + len(replacement))
                     repaired_beat, repair_telemetry = None, self.last_telemetry
                 else:
+                    opening = opening_of(draft)
+                    if opening:
+                        prompt = validator.repair_prompt(
+                            authority, draft[len(opening):].strip(), result, beat_failure, repeats,
+                            script_intrusions=intrusions,
+                        ) + SHOWN_OPENING.format(opening=opening)
                     repaired, repaired_beat, repair_telemetry = await self._narrate(
                         [*narrator_messages, ChatMessage(role="user", content=prompt)],
                         narrator_selection,
@@ -701,8 +725,13 @@ class AuthorityNarrationPipeline:
                         temperature=settings.NARRATION_REPAIR_TEMPERATURE,
                         diagnostic_reason="repair_narration",
                     )
+                    if opening:
+                        repaired = f"{opening} {repaired.strip()}"
+                        # The opening already passed and was shown: only the continuation is judged.
+                        replaced_span = (len(opening) + 1, len(repaired))
             except (LLMProviderError, ValueError) as exc:
-                return await narrow(f"repair narrator failed: {type(exc).__name__}: {exc}", 1)
+                return await narrow(f"repair narrator failed: {type(exc).__name__}: {exc}", 1,
+                                    opening=opening_of(draft))
             telemetry = {**telemetry, "repair_generation": repair_telemetry}
             repaired_failure = self._beat_failure(authority, repaired, repaired_beat)
             repeats = await self._repeats(campaign_id, repaired)
@@ -750,6 +779,7 @@ class AuthorityNarrationPipeline:
                 ),
                 1,
                 rejected=repaired_result,
+                opening=opening_of(draft),
             )
         except NarrationValidationError as exc:
             return await recover(f"authority validator failed: {exc}", last_validation_index, run)

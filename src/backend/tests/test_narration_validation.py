@@ -47,6 +47,12 @@ def repair_required() -> NarrationValidationResult:
     )
 
 
+def _judge_by_content(candidate: str) -> NarrationValidationResult:
+    """Each streamed batch carries only the violations committed in its own sentences."""
+    violations = [item for item in repair_required().violations if item.evidence in candidate]
+    return repair_required().model_copy(update={"violations": violations}) if violations else passed()
+
+
 def passed() -> NarrationValidationResult:
     return NarrationValidationResult(
         verdict="pass",
@@ -107,9 +113,7 @@ async def test_invalid_draft_is_repaired_before_delivery(
         "validate",
         new_callable=AsyncMock,
         # By content, not call count: the stream checks its first sentence on its own (QA-412 R1).
-        side_effect=lambda _selection, _messages, candidate, **_: (
-            repair_required() if "Ты решаешь довериться ему" in candidate else passed()
-        ),
+        side_effect=lambda _selection, _messages, candidate, **_: _judge_by_content(candidate),
     ):
         response = client.post(
             f"/api/campaigns/{campaign_id}/turns",
