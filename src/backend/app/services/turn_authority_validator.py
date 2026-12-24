@@ -204,8 +204,9 @@ The typed facts define positions, custody and movement. Report ONLY these bans:
    Registered character_aliases refer to the same cast member. A cast member's identity is a fact too: list in names_given any personal name the
    prose gives them.
 3. player_agency: prose gives the player character new speech, decisions, thoughts, feelings or
-   voluntary actions beyond player_input. Rendering player_input itself, its result, and what the
-   player character perceives is allowed.
+   voluntary actions beyond player_input. Rendering player_input itself, the world's result of it,
+   and what the player character perceives is allowed. Only player_input authors the player
+   character: a step outcome or consequence never authorizes words or acts player_input did not state.
 4. invalid_movement: a character arrives, departs or changes locations without a corresponding
    typed transition or authorized arrival. Movement within the current place is allowed.
    When location_change_claims is in the schema, extract the S anchors where the prose

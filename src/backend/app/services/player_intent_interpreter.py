@@ -51,7 +51,10 @@ sensory description is not permission to perform a prohibited voluntary action.
 Every utterance or act is one entry. Fill evidence_quote first (verbatim span of THIS entry's
 predicate), then contribution_kind by meaning: speech = asking, answering, telling, greeting,
 naming oneself, even in imperative form; world_action = a physical attempted act (travel,
-inspection, manipulation, inventory, rest), kept even when it may fail. actor_id = the controlled
+inspection, manipulation, inventory, rest), kept even when it may fail; delegated = the player
+asks the master to invent the hero's own act, words or choice instead of stating it ("придумай,
+что я отвечу", "опиши, что я делаю — выдумывай"). Only the player authors the hero: a delegated
+entry is never executed and returns the choice to the player. actor_id = the controlled
 character's ID for their own act, or the ID of the present person asked to perform it.
 Direction and actor are distinct: "Марта, отдай письмо" asks Марта to give it to the player.
 For travel pick place from LOCATION REFERENCES by meaning, not spelling (a spot where an earlier
@@ -137,7 +140,7 @@ class PlayerActionIntentDraft(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     evidence_quote: str = ""
-    contribution_kind: Literal["world_action", "speech"] = "world_action"
+    contribution_kind: Literal["world_action", "speech", "delegated"] = "world_action"
     actor_id: str | None = None
     action_type: IntentActionType = "other"
     actor_role: Literal["speaker", "addressee"] = "speaker"
@@ -282,6 +285,12 @@ class _PropertyActionWire(_LocalActionWire):
     expected_effect: Literal["item_change", "item_read"]
 
 
+class _DelegatedWire(_ActionWire):
+    contribution_kind: Literal["delegated"]
+    intent: str = Field(min_length=2, max_length=500,
+                        description="What the player asks the master to invent for the hero.")
+
+
 class _SpeechWire(_ActionWire):
     contribution_kind: Literal["speech"]
     intent: str = Field(min_length=2, max_length=500, description="What is said, paraphrased.")
@@ -306,7 +315,7 @@ class _IntentWire(PlayerIntentContractDraft):
     # Conditional requirements belong in the model-facing schema: a movement needs a destination,
     # and a transfer needs an item and recipient. Keep the permissive draft for legacy normalization.
     actions: list[_MovementWire | _SequenceReturnWire | _InventoryWire | _GiveWire | _ProducedInventoryWire | _TimeWire | _LocalActionWire
-                  | _PropertyActionWire | _SpeechWire] = (
+                  | _PropertyActionWire | _SpeechWire | _DelegatedWire] = (
         Field(max_length=8)
     )
 
@@ -364,7 +373,8 @@ def _intent_wire_model(context_messages: list[ChatMessage], references: dict[str
     refs = tuple(references or ())
     movement = create_model("ReferencedMovement", __base__=_MovementWire, place=(
         Literal[refs + tuple(f"new_in:{key}" for key in refs) + ("new", "unresolved")], ...))
-    variants = [movement, _SequenceReturnWire, _TimeWire, _ProducedInventoryWire, _SpeechWire, _LocalActionWire]
+    variants = [movement, _SequenceReturnWire, _TimeWire, _ProducedInventoryWire, _SpeechWire, _DelegatedWire,
+                _LocalActionWire]
     if visited:
         # Going back is a choice among places that already had a scene, never a new twin (replay15 r10).
         variants[:1] = [
@@ -719,6 +729,10 @@ class PlayerIntentInterpreter:
                 action.contribution_kind, action.action_type = "world_action", "service"
         if any(action.expected_effect == "item_read" for action in draft.actions):
             draft.information_request_only = False
+        # The hero's content comes only from the player: a delegated act returns as their choice (QA-413 D-7).
+        delegated = [a.intent for a in draft.actions if a.contribution_kind == "delegated"]
+        if delegated and not draft.pending_player_choice:
+            draft.pending_player_choice = delegated[0]
         kept = [index for index, a in enumerate(draft.actions) if a.contribution_kind == "world_action"]
         remap = {old: new for new, old in enumerate(kept)}
         draft.actions = [draft.actions[index] for index in kept]
