@@ -659,7 +659,8 @@ def is_mundane_contract(contract: PlayerIntentContract) -> bool:
     if len(contract.actions) != 1 or contract.addressed_response_requested or contract.time_advance \
             or contract.pending_player_choice or contract.named_absent_people \
             or contract.identity_reveal_requested or contract.world_state_question \
-            or contract.npc_request_addressee_id:
+            or contract.spoken_contributions or contract.spoken_identity_evidence \
+            or contract.addressed_character_name or contract.npc_request_addressee_id:
         return False
     action = contract.actions[0]
     return (action.action_type in {"interaction", "other"} and action.expected_effect == "ordinary"

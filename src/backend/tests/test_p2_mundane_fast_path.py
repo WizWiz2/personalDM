@@ -111,3 +111,43 @@ def test_only_controlled_actor_is_injected_and_multiple_actors_stay_closed():
     act.pop("actor_id")
     with pytest.raises(ValidationError):
         shared.model_validate(data)
+
+
+@pytest.mark.asyncio
+@pytest.mark.product_contract
+@pytest.mark.parametrize("case", ["pending", "pressure", "deadline", "speech", "actions"])
+async def test_choice_only_skips_world_resolution_without_executing_the_hero(db_session, monkeypatch, case):
+    cid, _, _, hero, npc, _, _ = await _world(db_session)
+    context = [ChatMessage(role="system", content=(
+        f"Controlled character: {hero}\nPhysically present characters: Вера [id={hero}], Алиса [id={npc}]"
+    ))]
+    contract = PlayerIntentContract(
+        summary="Выбери за меня.", pending_player_choice="Что ответить?",
+        spoken_contributions=["Подожди."] if case == "speech" else [],
+        actions=[PlayerActionIntent(action_type="other", intent="Встать.")] if case == "actions" else [],
+    )
+    monkeypatch.setattr(WorldMomentumService, "snapshot", AsyncMock(return_value={
+        "sources": [{"thread_id": "thread_0", "source": "Письмо."}] if case == "pressure" else [],
+        "pressure_due": case == "pressure",
+        "automatic_deadline": {"thread_id": "thread_0"} if case == "deadline" else None,
+    }))
+    pipeline = TurnIntentPlanningPipeline(db_session, SimpleNamespace())
+    pipeline._intent.interpret = AsyncMock(return_value=contract)
+    pipeline._outcomes.resolve = AsyncMock(return_value=TurnOutcomeDecision(
+        action_outcomes=[ActionOutcomeDecision(action_index=0, resolution="auto_success",
+                          observable_outcome="Вера встаёт.")] if case == "actions" else []))
+    plan, audit = await pipeline.plan(campaign_id=cid, user_input=contract.summary,
+                                       context_messages=context, selection=SimpleNamespace())
+    assert plan.narration_policy.pending_player_choice == contract.pending_player_choice
+    if case == "pending":
+        assert not plan.action_sequence.steps and not plan.observable_consequences
+        pipeline._outcomes.resolve.assert_not_awaited()
+        assert audit["outcome_owner"] == "pending_choice"
+    else:
+        pipeline._outcomes.resolve.assert_awaited_once()
+
+
+def test_mundane_cannot_skip_spoken_contributions():
+    assert not is_mundane_contract(PlayerIntentContract(
+        summary="Жестикулирую и говорю.", spoken_contributions=["Стой."],
+        actions=[PlayerActionIntent(action_type="other", intent="Поднять руку.")]))
