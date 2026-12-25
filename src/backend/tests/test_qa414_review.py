@@ -8,8 +8,10 @@ checks synchronous writes only. None of these tests measures provider or UI late
 """
 
 import pytest
+from app.config import settings
 from app.db.repositories.turn_repo import TurnRepository
-from app.db.tables import Item
+from app.db.tables import Item, RelationshipAssertion
+from app.db.truth_engine_table import WorldThread
 from app.models.turn import TurnCreate
 from app.models.turn_authority import (
     OpenedThread,
@@ -17,10 +19,13 @@ from app.models.turn_authority import (
     TurnAuthority,
 )
 from app.services.action_sequence_executor import ActionSequenceExecutor
+from app.services.relationship_ledger import record_relationship_changes
 from app.services.turn_authority_planner import CoordinatedTurnPlan
 from app.services.turn_authority_service import TurnAuthorityService
 from app.services.turn_outcome_materializer import TurnOutcomeMaterializer
 from app.services.turn_planner import ActionSequencePlan, ActionStepPlan
+from app.services.world_initiative_ledger import WorldInitiativeLedger
+from sqlalchemy import func, select
 from tests.test_qa219_regressions import _world
 from tests.test_qa413_newcomer_handoff import BOY
 
@@ -144,6 +149,50 @@ async def _check_custody(db_session, file_db):
     assert owners == {"validator": str(boy), "narrator": str(boy)}
 
 
+async def test_legacy_allows_synchronous_typed_writes(file_db, monkeypatch):
+    monkeypatch.setattr(settings, "TE2_SEMANTIC_MODE", "legacy")
+    async with file_db() as db_session:
+        await _write_typed_outcome(db_session)
+    async with file_db() as reader:
+        counts = [
+            await reader.scalar(select(func.count()).select_from(t))
+            for t in (WorldThread, RelationshipAssertion)
+        ]
+        assert counts == [1, 1]
+
+
+async def _write_typed_outcome(db_session):
+    cid, _, _, hero, npc, letter, scene = await _world(db_session)
+    turns = TurnRepository(db_session)
+    user = await turns.create(
+        cid, TurnCreate(role="user", content="В долг до завтра.", scene_id=scene)
+    )
+    assistant = await turns.create(
+        cid, TurnCreate(role="assistant", content="Ответ.", scene_id=scene, parent_turn_id=user.id)
+    )
+    auth = TurnAuthority(
+        campaign_id=cid,
+        trigger_turn_id=user.id,
+        player_input=user.content,
+        target_scene_id=scene,
+        relationship_changes=[
+            RelationshipChange(
+                op="new",
+                subject_id=hero,
+                object_id=npc,
+                relation_type="долг",
+                description="Вернуть монету.",
+            )
+        ],
+        opened_threads=[
+            OpenedThread(summary="Вернуть монету до завтра.", related_entity_ids=[hero, npc])
+        ],
+    )
+    await WorldInitiativeLedger(db_session).record(auth, assistant.id)
+    await record_relationship_changes(db_session, auth, assistant.id)
+    await db_session.commit()
+
+
 async def test_cast_id_survives_compilation(db_session):
     from app.models.player_intent import PlayerIntentContract
     from app.services.action_plan_compiler import ActionPlanCompiler
@@ -237,6 +286,77 @@ async def test_independent_debt_survives_later_failed_take(db_session, requires,
         acting_character_id=None,
     )
     assert (len(auth.relationship_changes), len(auth.opened_threads)) == (expected, expected)
+
+
+async def test_narration_quote_alone_cannot_create_a_current_fluent(file_db):
+    """Even a unanimous model vote cannot substitute for an authoritative typed outcome.
+
+    The existing writer fixture has a player looking at the keeper. Only the prose
+    describes the keeper as wet. No step, fact claim or receipt establishes wetness.
+    """
+    import json
+    from uuid import UUID
+
+    from app.db.truth_engine_table import FluentAssertion
+    from app.models.truth_engine_residual import (
+        RawSemanticResidualEnvelope,
+        ResidualDispositionEnvelope,
+    )
+    from app.services.truth_engine_residual import SemanticResidualExtractor
+    from app.services.truth_engine_residual_gate import SemanticResidualDispositionGate
+    from app.services.truth_engine_writer import SemanticResidualWriterService
+    from tests.test_truth_engine_writer import (
+        StubJointEntityResolver,
+        StubSemanticResolver,
+        _envelope,
+        _turn_pair,
+    )
+
+    class Router:
+        async def resolve(self, *args, **kwargs):
+            return object()
+
+        async def generate_json(self, provider, selection, messages, *, response_model, **kwargs):
+            if response_model is RawSemanticResidualEnvelope:
+                return _envelope().model_dump(mode="json")
+            payload = json.loads(messages[-1].content)
+            key = payload["atoms"][0]["atom_key"]
+            if response_model is ResidualDispositionEnvelope:
+                return {"decisions": [{"atom_key": key, "disposition": "objective"}]}
+            return {
+                "admissions": [
+                    {
+                        "atom_key": key,
+                        "verdict": "admit",
+                        "evidence_quote": "Хранитель явно промок под дождём.",
+                        "receipt_effect_ids": [],
+                    }
+                ]
+            }
+
+    async with file_db() as session:
+        campaign, keeper, _, assistant = await _turn_pair(session)
+        router = Router()
+        writer = SemanticResidualWriterService(
+            session,
+            extractor=SemanticResidualExtractor(session, model_router=router),
+            classifier=SemanticResidualDispositionGate(session, model_router=router),
+            entity_resolver=StubJointEntityResolver(UUID(keeper)),
+            semantic_resolver=StubSemanticResolver(),
+        )
+        await writer.write(UUID(assistant))
+
+    async with file_db() as reader:
+        values = (
+            await reader.scalars(
+                select(FluentAssertion.value_json).where(
+                    FluentAssertion.campaign_id == campaign,
+                    FluentAssertion.subject_entity_id == keeper,
+                    FluentAssertion.is_current.is_(True),
+                )
+            )
+        ).all()
+        assert values == [], "Narration without a typed outcome became canonical state"
 
 
 async def test_local_recipient_and_lender_are_distinct_even_when_labels_change(db_session):

@@ -129,6 +129,7 @@ class SemanticResidualWriterService:
             user_content=context.user_content,
             assistant_content=context.assistant_content,
             structured_receipts=list(context.structured_receipts),
+            require_receipt=True,
         )
 
         try:

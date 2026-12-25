@@ -308,3 +308,26 @@ async def test_registrar_model_preflight_does_not_hold_campaign_write_barrier(
     release.set()
     await work
     assert applied == [True]
+
+
+@pytest.mark.asyncio
+async def test_authority_turn_never_schedules_or_replays_prose_writer(db_session, monkeypatch):
+    campaign, assistant = await create_turn_fixture(db_session)
+    assistant.context_snapshot = '{"turn_authority":{"resolution":"resolved"},"interagent_protocol":{"version":1}}'
+    monkeypatch.setattr(settings, "TE2_SEMANTIC_MODE", "writer")
+    processor = PostTurnProcessor(db_session)
+    await processor.enqueue(UUID(campaign.id), UUID(assistant.id))
+    jobs = await PostTurnJobRepository(db_session).list_for_turn(UUID(assistant.id))
+    assert "te2_semantic_writer" not in {job.job_type for job in jobs}
+    stale = PostTurnJob(campaign_id=campaign.id, assistant_turn_id=assistant.id,
+                        job_type="te2_semantic_writer", status="pending")
+    db_session.add(stale)
+    await db_session.commit()
+
+    async def unexpected(*args):
+        pytest.fail("A stale job tried to re-interpret the typed turn")
+
+    monkeypatch.setattr(SemanticResidualWriterService, "write", unexpected)
+    await processor.process_job(UUID(stale.id))
+    await db_session.refresh(stale)
+    assert stale.status == "completed"

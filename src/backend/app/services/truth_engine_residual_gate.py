@@ -75,6 +75,7 @@ Return only decisions over the supplied atom_key values. Never invent an atom_ke
         user_content: str,
         assistant_content: str,
         structured_receipts: list[dict] | None = None,
+        require_receipt: bool = False,
     ) -> ResidualClassificationResult:
         atoms = self._atom_payloads(envelope)
         if not atoms:
@@ -137,7 +138,10 @@ Return only decisions over the supplied atom_key values. Never invent an atom_ke
             audit_data = await self._model_router.generate_json(
                 self._llm_provider, selection,
                 [
-                    ChatMessage(role="system", content=ADMISSION_PROMPT),
+                    ChatMessage(role="system", content=ADMISSION_PROMPT + (
+                        "\nFor durable writes, an exact quote alone is insufficient. Cite the "
+                        "supporting receipt effect IDs or reject." if require_receipt else ""
+                    )),
                     ChatMessage(role="user", content=json.dumps({
                         "completed_narration": assistant_content,
                         "structured_receipts": structured_receipts or [],
@@ -154,7 +158,10 @@ Return only decisions over the supplied atom_key values. Never invent an atom_ke
             )
             audit = AtomAdmissionEnvelope.model_validate(audit_data)
             admission_audit = [item.model_dump(mode="json") for item in audit.admissions]
-            failures = admission_failures(audit.admissions, proposed, assistant_content, effect_ids)
+            failures = admission_failures(
+                audit.admissions, proposed, assistant_content, effect_ids,
+                require_receipt=require_receipt,
+            )
             decisions = [
                 item.model_copy(update={"disposition": "unsupported", "reason": failures[item.atom_key][:800]})
                 if item.atom_key in failures else item

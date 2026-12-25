@@ -107,7 +107,9 @@ class PostTurnProcessor:
         if settings.TE2_SEMANTIC_MODE == "shadow":
             job_types.append("te2_semantic_shadow")
         elif settings.TE2_SEMANTIC_MODE == "writer":
-            job_types.append("te2_semantic_writer")
+            assistant = await self._turns.get_by_id(assistant_turn_id)
+            if not self._authority_managed(assistant):
+                job_types.append("te2_semantic_writer")
         await self._jobs.enqueue_for_turn(
             campaign_id,
             assistant_turn_id,
@@ -710,7 +712,8 @@ class PostTurnProcessor:
                 if settings.TE2_SEMANTIC_MODE == "shadow":
                     await SemanticResidualShadowService(self._session).capture(assistant.id)
             elif row.job_type == "te2_semantic_writer":
-                if settings.TE2_SEMANTIC_MODE == "writer":
+                # Jobs enqueued before the typed-only migration may still be pending.
+                if settings.TE2_SEMANTIC_MODE == "writer" and not self._authority_managed(assistant):
                     await SemanticResidualWriterService(self._session).write(assistant.id)
             else:
                 raise ValueError(f"Unknown post-turn job type: {row.job_type}")

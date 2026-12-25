@@ -82,6 +82,8 @@ def admission_failures(
     proposed_keys: set[str],
     completed_narration: str,
     effect_ids: set[str],
+    *,
+    require_receipt: bool = False,
 ) -> dict[str, str]:
     """Fail closed unless every proposed atom has one valid independently grounded admission."""
 
@@ -125,7 +127,9 @@ def admission_failures(
             completed_narration,
         )
         receipt_grounded = bool(cited_effects)
-        if not narration_grounded and not receipt_grounded:
+        if require_receipt and not receipt_grounded:
+            failures[atom_key] = "Canonical admission requires a typed receipt effect."
+        elif not narration_grounded and not receipt_grounded:
             failures[atom_key] = (
                 "Admission had no exact narration quote or valid structured-receipt effect grounding."
             )
