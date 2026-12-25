@@ -503,7 +503,7 @@ class AuthorityNarrationPipeline:
             return before, replacement, recheck, dict(repair_provider.last_telemetry or {}), checker.telemetry
 
         if validation_selection is not None:
-            async def validate_batch(batch: str, prefix: str) -> NarrationValidationResult:
+            async def validate_batch(batch: str, prefix: str, *, initial: bool = True) -> NarrationValidationResult:
                 batch_validator = TurnAuthorityValidator(self._router)
                 with reason_scope("validate_narration"):
                     result = await (
@@ -511,7 +511,7 @@ class AuthorityNarrationPipeline:
                         if prefix else batch_validator.validate(validation_selection, authority, batch)
                     )
                 batch_telemetry.append(batch_validator.telemetry)
-                if result.verdict != "pass" and not eager:
+                if initial and result.verdict != "pass" and not eager:
                     fragment = self._repairable_fragment(authority, batch, result)
                     if fragment and streaming.text.count(fragment) == 1:
                         before = streaming.text[:streaming.text.index(fragment)].strip()
@@ -544,8 +544,32 @@ class AuthorityNarrationPipeline:
         validator_model = validation_selection.config.model_name if validation_selection else None
         run = await audit.start_run(campaign_id, trigger_turn_id, scene_id, draft, validator_model)
 
+        retry_stream: StreamingValidation | None = None
+
+        async def retry_narration(*args, **kwargs):
+            nonlocal retry_stream
+            if retry_stream is not None:
+                retry_stream.cancel()
+                retry_stream = None
+            if not shown[0]:
+                batch_telemetry.clear()
+                retry_stream = StreamingValidation(
+                    lambda batch, prefix: validate_batch(batch, prefix, initial=False),
+                    on_verified=show_verified,
+                )
+                self._token_sink = retry_stream.feed
+            try:
+                return await self._narrate(*args, **kwargs)
+            finally:
+                self._token_sink = None
+
         async def accepted(text: str, status: str, attempts: int, reason: str | None = None,
                            beat=None, validation=None, narrowed: bool = False):
+            if shown[0] and not text.strip().startswith(shown[0]):
+                return await recover("narration changed a verified opening", attempts, run)
+            if not shown[0] and validation and validation.verdict == "pass":
+                # Non-streaming providers and sentence-only patches.
+                show_verified(text.strip())
             record_decision("publish", "narrowed_candidate" if narrowed else "validated_candidate",
                             {"status": status})
             return await self._finish(
@@ -566,6 +590,7 @@ class AuthorityNarrationPipeline:
         async def narrow(reason: str, attempts: int, rejected: NarrationValidationResult | None = None,
                          opening: str = ""):
             """The typed outcome is a contract for one more narrator pass, never a publication."""
+            opening = shown[0] or opening
             record_decision("repair", "narrowed_contract", {"strategy": "narrowed_contract", "reason": reason[:500]},
                             role=ModelRole.NARRATOR.value)
             try:
@@ -577,7 +602,7 @@ class AuthorityNarrationPipeline:
                 if item.severity == "error"
             )
             try:
-                text, _, _ = await self._narrate(
+                text, _, _ = await retry_narration(
                     [*narrator_messages, ChatMessage(role="user", content=NARROWED_CONTRACT.format(
                         reason=f"{reason[:600]}\n{corrections[:800]}".rstrip(), contract=contract)
                         + (SHOWN_OPENING.format(opening=opening) if opening else ""))],
@@ -619,22 +644,17 @@ class AuthorityNarrationPipeline:
                 record_decision("validate", "previously_rejected",
                                 {"attempt_index": attempt_index}, role=ModelRole.NARRATION_VALIDATOR.value)
                 return rejected_candidates[candidate]
-            result = await self._check(**check, candidate=candidate, attempt_index=attempt_index, span=span)
-            if result.verdict != "pass":
-                rejected_candidates[candidate] = result
-            return result
-
-        async def check_draft(candidate: str) -> NarrationValidationResult:
-            """The streamed batch verdicts when they cover exactly this draft, else one whole check."""
-            result = await streaming.finish(candidate) if streaming is not None else None
+            stream = retry_stream if attempt_index else streaming
+            result = await stream.finish(candidate) if stream is not None and span is None else None
             if result is None:
-                return await check_candidate(candidate, 0)
-            await audit.record_attempt(
-                run, attempt_index=0, candidate_text=candidate, result=result,
-                telemetry={**(batch_telemetry[0] if len(batch_telemetry) == 1
-                              else {"validation_batches": batch_telemetry}),
-                           "authority_version": authority.version},
-            )
+                result = await self._check(**check, candidate=candidate, attempt_index=attempt_index, span=span)
+            else:
+                await audit.record_attempt(
+                    run, attempt_index=attempt_index, candidate_text=candidate, result=result,
+                    telemetry={**(batch_telemetry[0] if len(batch_telemetry) == 1
+                                  else {"validation_batches": list(batch_telemetry)}),
+                               "authority_version": authority.version},
+                )
             if result.verdict != "pass":
                 rejected_candidates[candidate] = result
             return result
@@ -657,7 +677,7 @@ class AuthorityNarrationPipeline:
                 if streaming is not None:
                     streaming.cancel()
             else:
-                result = await check_draft(draft)
+                result = await check_candidate(draft, 0)
                 if result.verdict == "pass":
                     if beat_failure:
                         return await accepted(
@@ -718,7 +738,7 @@ class AuthorityNarrationPipeline:
                             authority, draft[len(opening):].strip(), result, beat_failure, repeats,
                             script_intrusions=intrusions,
                         ) + SHOWN_OPENING.format(opening=opening)
-                    repaired, repaired_beat, repair_telemetry = await self._narrate(
+                    repaired, repaired_beat, repair_telemetry = await retry_narration(
                         [*narrator_messages, ChatMessage(role="user", content=prompt)],
                         narrator_selection,
                         authority,
@@ -786,6 +806,8 @@ class AuthorityNarrationPipeline:
         finally:
             if streaming is not None:
                 streaming.cancel()
+            if retry_stream is not None:
+                retry_stream.cancel()
             for task in eager.values():
                 task.cancel()
 

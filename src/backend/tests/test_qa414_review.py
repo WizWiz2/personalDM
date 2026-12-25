@@ -28,8 +28,19 @@ from app.services.world_initiative_ledger import WorldInitiativeLedger
 from sqlalchemy import func, select
 from tests.test_qa219_regressions import _world
 from tests.test_qa413_newcomer_handoff import BOY
+from tests.test_qa413_shown_prefix import _run
 
 pytestmark = [pytest.mark.interagent_contract_enforced, pytest.mark.asyncio]
+
+
+async def test_repaired_first_sentence_is_also_shown(db_session):
+    final, shown, _ = await _run(
+        db_session,
+        ["Рэт говорит: «Я вхожу». Рэт выбирает стул.", "Дежурный ждёт у двери. Он хмурится."],
+    )
+    assert final.text
+    assert shown, "A successful repair published prose without a verified preview"
+    assert all(final.text.startswith(prefix) for prefix in shown)
 
 
 async def test_newcomer_receipt_and_both_payloads_agree(file_db):
@@ -229,7 +240,7 @@ async def test_cast_id_survives_compilation(db_session):
     assert plan.npc_introductions[0].existing_entity_id == npc
 
 
-@pytest.mark.parametrize(("requires", "expected"), [([0], 1), ([1], 0), ([0,1], 0), (None, 0)])
+@pytest.mark.parametrize(("requires", "expected"), [([0], 1), ([1], 0), ([0, 1], 0), (None, 0)])
 async def test_independent_debt_survives_later_failed_take(db_session, requires, expected):
     cid, room, _, hero, npc, letter, scene = await _world(db_session)
     text = "Покупаю у Алисы чернила в долг до полудня. Затем пытаюсь взять чужое письмо."
@@ -266,11 +277,16 @@ async def test_independent_debt_survives_later_failed_take(db_session, requires,
                 subject_id=hero,
                 object_id=npc,
                 relation_type="долг",
-                description="Вера должна Алисе монету до полудня.", requires=requires,
+                description="Вера должна Алисе монету до полудня.",
+                requires=requires,
             )
         ],
         opened_threads=[
-            OpenedThread(summary="Заплатить Алисе до полудня.", requires=requires, related_entity_ids=[hero, npc])
+            OpenedThread(
+                summary="Заплатить Алисе до полудня.",
+                requires=requires,
+                related_entity_ids=[hero, npc],
+            )
         ],
     )
     execution = await ActionSequenceExecutor(db_session).execute(cid, scene, user.id, sequence)
@@ -421,28 +437,65 @@ async def test_narration_quote_alone_cannot_create_a_current_fluent(file_db):
 
 async def test_local_recipient_and_lender_are_distinct_even_when_labels_change(db_session):
     from app.models.turn_authority import PlannedNpcIntroduction, NewcomerItemHandoff
-    from app.services.turn_outcome_resolver import _bound_relationship_changes, RelationshipChangeDraft
+    from app.services.turn_outcome_resolver import (
+        _bound_relationship_changes,
+        RelationshipChangeDraft,
+    )
+
     cid, _, _, hero, _, letter, scene = await _world(db_session)
     item = await db_session.get(Item, str(letter))
     item.current_owner_id = str(hero)
-    user = await TurnRepository(db_session).create(cid, TurnCreate(
-        role="user", content="Зову гонца и хозяйку.", scene_id=scene))
-    seq = await ActionSequenceExecutor(db_session).execute(cid, scene, user.id, ActionSequencePlan(
-        steps=[ActionStepPlan(action_type="interaction", intent=user.content,
-                              resolution="auto_success", observable_outcome="Оба подходят.")]))
-    lender = RelationshipChangeDraft(op="new", subject=str(hero), object="npc:1",
-                                     relation_type="долг", description="Долг хозяйке")
+    user = await TurnRepository(db_session).create(
+        cid, TurnCreate(role="user", content="Зову гонца и хозяйку.", scene_id=scene)
+    )
+    seq = await ActionSequenceExecutor(db_session).execute(
+        cid,
+        scene,
+        user.id,
+        ActionSequencePlan(
+            steps=[
+                ActionStepPlan(
+                    action_type="interaction",
+                    intent=user.content,
+                    resolution="auto_success",
+                    observable_outcome="Оба подходят.",
+                )
+            ]
+        ),
+    )
+    lender = RelationshipChangeDraft(
+        op="new",
+        subject=str(hero),
+        object="npc:1",
+        relation_type="долг",
+        description="Долг хозяйке",
+    )
     authority = TurnAuthority(
-        campaign_id=cid, trigger_turn_id=user.id, player_input=user.content, target_scene_id=scene,
+        campaign_id=cid,
+        trigger_turn_id=user.id,
+        player_input=user.content,
+        target_scene_id=scene,
         action_sequence=seq.model_dump(mode="json"),
         allowed_new_npcs=[
-            PlannedNpcIntroduction(canonical_name="Гонец", local_ref="npc:2", reason="Подошёл на зов."),
-            PlannedNpcIntroduction(canonical_name="Хозяйка", local_ref="npc:1", reason="Подошла на зов.")],
-        newcomer_item_handoffs=[NewcomerItemHandoff(
-            item_id=letter, newcomer_ref="npc:2", evidence="Гонец берёт письмо.")],
-        relationship_changes=_bound_relationship_changes([lender], {}, {str(hero)}, {"npc:1", "npc:2"}),
+            PlannedNpcIntroduction(
+                canonical_name="Гонец", local_ref="npc:2", reason="Подошёл на зов."
+            ),
+            PlannedNpcIntroduction(
+                canonical_name="Хозяйка", local_ref="npc:1", reason="Подошла на зов."
+            ),
+        ],
+        newcomer_item_handoffs=[
+            NewcomerItemHandoff(
+                item_id=letter, newcomer_ref="npc:2", evidence="Гонец берёт письмо."
+            )
+        ],
+        relationship_changes=_bound_relationship_changes(
+            [lender], {}, {str(hero)}, {"npc:1", "npc:2"}
+        ),
     )
-    outcome = await TurnOutcomeMaterializer(db_session).materialize(authority, source_turn_id=user.id)
+    outcome = await TurnOutcomeMaterializer(db_session).materialize(
+        authority, source_turn_id=user.id
+    )
     courier, hostess = outcome.introduced_character_ids
     assert item.current_owner_id == str(courier)
     assert [change.object_id for change in authority.relationship_changes] == [hostess]

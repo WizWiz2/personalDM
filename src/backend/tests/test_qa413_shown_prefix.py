@@ -92,3 +92,12 @@ async def test_the_narrowed_retry_also_keeps_the_opening(db_session):
     result, shown, _ = await _run(db_session, [DRAFT, "Рэт решает войти.", "Дежурный ждёт ответа у порога."])
     assert shown == [OPENING]
     assert result.text == OPENING + " Дежурный ждёт ответа у порога."
+
+
+@pytest.mark.asyncio
+async def test_verified_repair_opening_survives_failed_tail_and_narrowing(db_session):
+    result, shown, _ = await _run(db_session, [
+        "Рэт говорит: «Я вхожу». Рэт выбирает стул.", DRAFT, "Дежурный ждёт ответа у порога.",
+    ])
+    assert shown == [OPENING]
+    assert result.text == OPENING + " Дежурный ждёт ответа у порога."
