@@ -110,16 +110,14 @@ async def test_confirmed_alternate_npc_name_is_alias_not_duplicate(db_session):
     )
     materializer = TurnOutcomeMaterializer(db_session)
     assert await materializer._reveal_identity(authority, uuid4()) is None
-    delta = await materializer._reveal_identity(
-        authority, uuid4(), confirmed_by_published_beat=True,
-    )
+    authority.identity_reveal_requested = True
+    authority.beat_owner_id = keeper.id
+    delta = await materializer._reveal_identity(authority, uuid4())
     assert delta is not None
     updated = await EntityRepository(db_session).get_by_id(keeper.id)
     assert updated.canonical_name == "Привратник Ночного рынка"
     assert "Настя Круг" in updated.aliases
-    assert await materializer._reveal_identity(
-        authority, uuid4(), confirmed_by_published_beat=True
-    ) is None
+    assert await materializer._reveal_identity(authority, uuid4()) is None
     npcs = await EntityRepository(db_session).list_by_campaign(cid, entity_type="character")
     assert len(npcs) == 2  # Player + one (aliased) gatekeeper.
     reveal_turn = uuid4()

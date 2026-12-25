@@ -10,7 +10,6 @@ from app.models.truth_engine import CLOSED_THREAD_STATUSES
 from app.db.repositories.campaign_repo import CampaignRepository
 from app.db.repositories.campaign_setup_repo import CampaignSetupRepository
 from app.db.repositories.entity_repo import EntityRepository
-from app.db.repositories.scene_repo import SceneRepository
 from app.models.turn_authority import ExistingNpcArrival, TurnAuthority
 from app.db.tables import Entity, Location
 from app.services.entity_identity import identity_key

@@ -388,8 +388,10 @@ class TurnOutcomeMaterializer:
         if identity_key(row.canonical_name) == identity_key(response.revealed_name):
             return None
         fields = json.loads(row.custom_fields or "{}")
-        if not fields.get("temporary_name"):
-            return None  # Only a temporary designation can be promoted.
+        if not fields.get("temporary_name") and not (
+            authority.identity_reveal_requested and authority.beat_owner_id == response.speaker_id
+        ):
+            return None  # An unsolicited name cannot change an established identity.
         known = await self._entities.list_by_campaign(authority.campaign_id)
         taken = {
             identity_key(name) for entity in known if entity.id != response.speaker_id
@@ -419,6 +421,13 @@ class TurnOutcomeMaterializer:
                         entity_id=row.id,
                     )
                 )
+        if not fields.get("temporary_name"):
+            if identity_key(response.revealed_name) in {identity_key(name) for name in aliases}:
+                return None
+            aliases.append(response.revealed_name)
+            row.aliases = json.dumps(aliases, ensure_ascii=False)
+            await self._session.flush()
+            return update
         # A designation becomes an alias only if the player read it; a planner's role label
         # («Хозяин или служащий трактира») never shown in prose is no name.
         shown = " ".join([response.name_evidence or "", *(await self._session.execute(

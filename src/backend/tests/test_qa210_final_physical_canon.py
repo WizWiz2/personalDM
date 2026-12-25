@@ -170,9 +170,7 @@ async def test_rename_and_undo_reuses_same_npc_id(db_session):
         speaker_id=original_id, speaker_name="Ночной сторож",
         revealed_name="Гус Фонарь", name_evidence="Меня зовут Гус Фонарь.",
     )
-    await materializer._reveal_identity(
-        first, uuid4(), confirmed_by_published_beat=True,
-    )
+    await materializer._reveal_identity(first, uuid4())
     assert await db_session.get(
         NpcIdentityAnchor, (str(cid), identity_key("Гус Фонарь")),
     ) is not None
