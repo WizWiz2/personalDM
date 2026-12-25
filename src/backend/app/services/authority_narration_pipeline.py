@@ -37,7 +37,7 @@ from app.services.narration_publication_guard import (
 )
 from app.services.narration_validator import NarrationValidationError, NarrationValidator
 from app.services.role_model_router import ModelRole, RoleModelRouter, RoleModelSelection
-from app.services.script_consistency import consistent_script, foreign_script_intrusions
+from app.services.script_consistency import consistent_script, foreign_script_intrusions, stable_for_preview
 from app.services.streaming_validation import StreamingValidation
 from app.services.turn_authority_validator import TurnAuthorityValidator, candidate_sentences
 from app.services.turn_performance import reason_scope
@@ -394,7 +394,6 @@ class AuthorityNarrationPipeline:
     ) -> AuthorityNarrationResult:
         if leaked_meta_lines(text):
             raise NarrationValidationError("Narrator output contains internal model notes")
-        text = consistent_script(text, authority.present_character_names)
         text = NarrationPublicationGuard.include_critical_world_outcome(authority, text)
         gate = await audit.finalize(
             run,
@@ -435,6 +434,8 @@ class AuthorityNarrationPipeline:
             self._session,
             RoleModelRouter(ProviderConfigRepository(self._session)),
         )
+        shown = [""]
+
         async def recover(reason: str, attempts: int, run=None) -> AuthorityNarrationResult:
             receipt = NarrationPublicationGuard.request_receipt(authority)
             source = "request_receipt"
@@ -445,6 +446,9 @@ class AuthorityNarrationPipeline:
                 raise NarrationRefused(reason)
             if run is None:
                 run = await audit.start_run(campaign_id, trigger_turn_id, scene_id, "", None)
+            receipt = consistent_script(receipt, authority.present_character_names)
+            if shown[0] and not receipt.startswith(shown[0]):
+                receipt = f"{shown[0]}\n\n{receipt}"
             record_decision("publish", "safe_fallback", {"mode": source})
             return await self._finish(
                 audit=audit, run=run, authority=authority, text=receipt,
@@ -475,7 +479,6 @@ class AuthorityNarrationPipeline:
         # A sentence that fails mid-stream is repaired and re-judged while the narrator keeps
         # writing; the result is used only if the finished draft needs exactly that repair.
         eager: dict[str, asyncio.Task] = {}
-        shown = [""]  # the verified prefix the player has already seen
 
         def opening_of(text: str) -> str:
             return shown[0] if shown[0] and text.startswith(shown[0]) else ""
@@ -522,7 +525,9 @@ class AuthorityNarrationPipeline:
 
             def show_verified(prefix: str) -> None:
                 # Decoder noise and model notes are caught on the whole draft later; never show them.
-                if not (foreign_script_intrusions(prefix, script_references) or leaked_meta_lines(prefix)):
+                if stable_for_preview(prefix) and not (
+                    foreign_script_intrusions(prefix, script_references) or leaked_meta_lines(prefix)
+                ):
                     provisional_narration.publish(trigger_turn_id, prefix)
                     shown[0] = prefix
 
@@ -565,11 +570,13 @@ class AuthorityNarrationPipeline:
 
         async def accepted(text: str, status: str, attempts: int, reason: str | None = None,
                            beat=None, validation=None, narrowed: bool = False):
-            if shown[0] and not text.strip().startswith(shown[0]):
+            text = consistent_script(text.strip(), authority.present_character_names)
+            if shown[0] and not text.startswith(shown[0]):
                 return await recover("narration changed a verified opening", attempts, run)
             if not shown[0] and validation and validation.verdict == "pass":
                 # Non-streaming providers and sentence-only patches.
-                show_verified(text.strip())
+                provisional_narration.publish(trigger_turn_id, text)
+                shown[0] = text
             record_decision("publish", "narrowed_candidate" if narrowed else "validated_candidate",
                             {"status": status})
             return await self._finish(

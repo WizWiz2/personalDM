@@ -106,6 +106,7 @@ class StreamingValidation:
         )
 
     def cancel(self) -> None:
+        self._on_verified = None  # Completed tasks can still have queued callbacks.
         for task in self._tasks:
             task.cancel()
 

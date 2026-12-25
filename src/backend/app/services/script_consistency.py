@@ -13,6 +13,13 @@ def _words(text: str) -> list[str]:
     return ["".join(chars) for is_word, chars in groupby(text, key=str.isalpha) if is_word]
 
 
+def stable_for_preview(text: str) -> bool:
+    """Later vocabulary can change a mixed-script word during final rendering."""
+    return not any(unicodedata.category(char) in {"Cn", "Co", "Cs"} for char in text) and not any(
+        len(set(_scripts(word))) > 1 for word in _words(text)
+    )
+
+
 def consistent_script(text: str, names: Iterable[str] = ()) -> str:
     """Replace a mixed-script word with the one single-script word of the same text or of a cast
     name that it equals letter by letter, the other-script letters aside («Eгор» → «Егор»)."""

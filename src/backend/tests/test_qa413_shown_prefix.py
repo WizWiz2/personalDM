@@ -101,3 +101,10 @@ async def test_verified_repair_opening_survives_failed_tail_and_narrowing(db_ses
     ])
     assert shown == [OPENING]
     assert result.text == OPENING + " Дежурный ждёт ответа у порога."
+
+
+@pytest.mark.asyncio
+async def test_cleanup_cannot_rewrite_visible_opening(db_session):
+    result, shown, _ = await _run(db_session, ["Eгор открывает дверь. Егор кивает."])
+    assert shown and all(result.text.startswith(prefix) for prefix in shown)
+    assert "Eгор" not in result.text
