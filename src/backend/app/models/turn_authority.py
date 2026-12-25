@@ -11,6 +11,9 @@ from app.models.item_state import ItemStateSnapshot
 from app.models.session_zero import NARRATIVE_PERSON, NarrativePerson
 
 
+LocalNpcRef = Literal["newcomer", "npc:1", "npc:2", "npc:3", "npc:4"]
+
+
 class PlannedNpcIntroduction(BaseModel):
     """One previously unknown NPC that this turn is allowed to introduce."""
 
@@ -20,6 +23,7 @@ class PlannedNpcIntroduction(BaseModel):
     # Preserve a proposed existing name before temporary-role normalization.
     identity_reference: str | None = Field(default=None, max_length=120)
     existing_entity_id: UUID | None = None
+    local_ref: LocalNpcRef | None = None
     role: str | None = Field(default=None, max_length=200)
     current_goal: str | None = Field(default=None, max_length=500)
     description: str | None = Field(default=None, max_length=800)
@@ -134,7 +138,7 @@ class FactClaim(BaseModel):
 class NewcomerItemHandoff(BaseModel):
     """A player's item accepted by the person met this turn: given once that person has an ID."""
     item_id: UUID
-    newcomer_name: str = Field(min_length=2, max_length=120)
+    newcomer_ref: LocalNpcRef
     evidence: str = Field(min_length=5, max_length=500)
     after_action_index: int | None = Field(default=None, ge=0, le=7)
 
@@ -146,7 +150,7 @@ class RelationshipChange(BaseModel):
     # None only for this turn's newcomer, who receives an ID when materialized.
     subject_id: UUID | None = None
     object_id: UUID | None = None
-    newcomer_name: str | None = Field(default=None, max_length=120)
+    newcomer_ref: LocalNpcRef | None = None
     relation_type: str = Field(min_length=1, max_length=100)
     description: str = Field(min_length=1, max_length=300)
 
@@ -155,13 +159,13 @@ class RelationshipChange(BaseModel):
         if (self.op == "new") != (self.relationship_id is None):
             raise ValueError("revise/end name an existing relationship ID; new names none")
         unbound = (self.subject_id is None) + (self.object_id is None)
-        if unbound != (1 if self.newcomer_name and self.op == "new" else 0):
+        if unbound != (1 if self.newcomer_ref and self.op == "new" else 0):
             raise ValueError("only one side of a new relationship may be this turn's newcomer")
         return self
 
     def bind_newcomer(self, entity_id: UUID) -> "RelationshipChange":
         side = "subject_id" if self.subject_id is None else "object_id"
-        return self.model_copy(update={side: entity_id, "newcomer_name": None})
+        return self.model_copy(update={side: entity_id, "newcomer_ref": None})
 
 
 class CanonEntry(BaseModel):

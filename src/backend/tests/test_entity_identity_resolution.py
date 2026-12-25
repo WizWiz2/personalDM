@@ -88,3 +88,12 @@ def test_a_second_temporary_of_the_same_role_is_not_resolved_through_retained_ro
         character_locations={promoted.id: location, temporary.id: location},
     )
     assert candidates == [temporary]
+
+
+def test_only_temporary_bystander_is_not_a_named_stranger():
+    location = uuid4()
+    guard = _character("Караульный", {"temporary_name": True, "role": "караульный"})
+    assert resolve_character_candidates(
+        [guard], proposed_name="Олест", proposed_role="купец", temporary_name=False,
+        target_location_id=location, character_locations={guard.id: location},
+    ) == []

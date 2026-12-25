@@ -304,7 +304,11 @@ class NpcIntroductionResolver:
                 if not matches:
                     raise AuthorityResolutionError("NPC cast identity does not belong to this campaign")
             offscreen = getattr(introduction, "sent_for", False)
-            if not matches and holder is None and not offscreen:
+            local = getattr(introduction, "local_ref", None)
+            if local and holder is None and existing_id is None:
+                # A newly allocated actor cannot be rebound by a role or a bystander match.
+                matches = []
+            if not matches and holder is None and not offscreen and not local:
                 # An offscreen person is nobody here: only an exact identity can be them (replay15 k1).
                 matches = resolve_character_candidates(
                     all_characters,
@@ -319,7 +323,7 @@ class NpcIntroductionResolver:
             # "Кузнец" merely because the player entered its child room.
             # Do not resolve distant NPCs, promoted names, or generic roles
             # shared by more than one candidate.
-            if not matches and introduction.temporary_name and target_location_id and not offscreen:
+            if not matches and introduction.temporary_name and target_location_id and not offscreen and not local:
                 proposal_key = identity_key(introduction.canonical_name)
                 role_key = identity_key(introduction.role)
                 if role_key and proposal_key == role_key:

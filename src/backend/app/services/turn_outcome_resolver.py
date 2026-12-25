@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from functools import reduce
 from operator import or_
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, get_args
 from uuid import UUID
 
 from pydantic import (
@@ -41,6 +41,7 @@ from app.models.turn import ChatMessage
 from app.models.turn_authority import (
     FactClaim,
     FactSlotDefinition,
+    LocalNpcRef,
     RelationshipChange,
     PlannedItemIntroduction,
     PlannedWorldMove,
@@ -480,6 +481,9 @@ class PlaceIntroductionDraft(BaseModel):
     place: str = Field(description="new_in:<ID of the known place it lies in>")
 
 
+LOCAL_NPCS = get_args(LocalNpcRef)
+
+
 class OpenedThreadDraft(BaseModel):
     summary: str = Field(min_length=12, max_length=300)
     related: list[str] = Field(default_factory=list, max_length=4)
@@ -602,20 +606,24 @@ def _bound_fact_claims(
 
 def _bound_relationship_changes(
     drafts: list[RelationshipChangeDraft], relations: dict[str, dict], cast: set[str],
-    newcomer_name: str | None = None,
+    local_refs: set[str] | None = None,
 ) -> list[RelationshipChange]:
-    """A new relationship between two distinct cast IDs (one may be this turn's single newcomer);
+    """A new relationship between two distinct IDs (at most one local reference);
     a revision/end of one current row, once."""
     changes, touched = [], set()
-    sides = cast | ({"newcomer"} if newcomer_name else set())
+    local_refs = local_refs or set()
+    sides = cast | local_refs
     for draft in drafts:
         if draft.op == "new":
             if draft.subject not in sides or draft.object not in sides or draft.subject == draft.object:
                 continue
-            bound = {side: None if value == "newcomer" else UUID(value)
+            pending = local_refs.intersection((draft.subject, draft.object))
+            if len(pending) > 1:
+                continue
+            bound = {side: None if value in pending else UUID(value)
                      for side, value in (("subject_id", draft.subject), ("object_id", draft.object))}
             changes.append(RelationshipChange(
-                op="new", **bound, newcomer_name=newcomer_name if None in bound.values() else None,
+                op="new", **bound, newcomer_ref=next(iter(pending), None),
                 relation_type=_compact(draft.relation_type), description=_compact(draft.description)))
             continue
         row = relations.get(draft.ref)
@@ -686,11 +694,11 @@ def _outcome_wire_model(
     slot_type = Literal[tuple(resident_slots)] | None if resident_slots else type(None)
     npc_model = OutcomeNpcIntroductionDraft
     if known_cast is not None:
-        choice = Literal[(*known_cast, "newcomer")]
+        choice = Literal[(*known_cast, *LOCAL_NPCS)]
 
         class BoundNpc(OutcomeNpcIntroductionDraft):
             cast_id: choice = Field(description=(
-                "Existing cast ID even for an inflected name or title. newcomer requires a distinct "
+                "Use existing cast ID for a known person. Assign each new person a unique npc:1..npc:4 and reuse it in handoffs and relationships. A new person needs a distinct "
                 "grounded identity; never manufacture a second cast member by numbering an existing role."))
 
             @model_validator(mode="after")
@@ -749,7 +757,7 @@ def _outcome_wire_model(
                              if str(item.owner_id) == controlled_id)
         npc_handoffs_allowed = bool(npc_items)
         # "newcomer" is the person met this turn (QA-413 D-3: a coin for the boy who just came up).
-        handoff_recipients = (*recipients, "newcomer") if allow_introductions else recipients
+        handoff_recipients = (*recipients, *LOCAL_NPCS) if allow_introductions else recipients
         player_handoffs_allowed = bool(player_items and handoff_recipients)
 
         class ReferencedNpcHandoff(NpcItemHandoff):
@@ -763,6 +771,7 @@ def _outcome_wire_model(
                 return self
 
         class ReferencedPlayerHandoff(PlayerItemHandoff):
+            newcomer_ref: None = None
             item_id: Literal[player_items] if player_items else type(None)
             recipient_id: Literal[handoff_recipients] if handoff_recipients else type(None)
 
@@ -962,7 +971,7 @@ def _outcome_wire_model(
 
     # Relationships bind cast IDs; an existing one is chosen by its catalog ref, never by its wording.
     # "newcomer" is this turn's single introduction (QA-413 D-4: a loan from the hostess met this turn).
-    cast_ids = tuple(known_cast or ()) + (("newcomer",) if allow_introductions else ())
+    cast_ids = tuple(known_cast or ()) + (LOCAL_NPCS if allow_introductions else ())
     relation_model = create_model(
         "BoundRelationshipChange", __base__=RelationshipChangeDraft,
         ref=((Literal[tuple(relations)] if relations else type(None)) | None, None),
@@ -1328,7 +1337,8 @@ def normalize_outcome_draft(
             {
                 "canonical_name": canonical_name,
                 "identity_reference": npc.canonical_name,
-                  "existing_entity_id": npc.cast_id if npc.cast_id not in {None, "newcomer"} else None,
+                "existing_entity_id": npc.cast_id if npc.cast_id not in LOCAL_NPCS else None,
+                "local_ref": npc.cast_id if npc.cast_id in LOCAL_NPCS else None,
                 "role": role,
                 "description": description,
                 "appearance": appearance,
@@ -1371,8 +1381,8 @@ def normalize_outcome_draft(
                 item.model_dump(mode="json") for item in draft.npc_item_handoffs
             ],
             "player_item_handoffs": [
-                {**item.model_dump(mode="json"), "recipient_id": None, "newcomer_name": "newcomer"}
-                if str(item.recipient_id) == "newcomer" else item.model_dump(mode="json")
+                {**item.model_dump(mode="json"), "recipient_id": None, "newcomer_ref": item.recipient_id}
+                if item.recipient_id in LOCAL_NPCS else item.model_dump(mode="json")
                 for item in draft.player_item_handoffs
             ],
             "item_revelations": [item.model_dump(mode="json") for item in draft.item_revelations],
@@ -1777,13 +1787,15 @@ class TurnOutcomeResolver:
             decision.established_facts = _bound_fact_claims(
                 draft.established_facts, fact_slots or {}, {**(known_places or {}), **(known_cast or {})})
             decision = self._normalize_temporary_identities(decision)
-            met = [npc.canonical_name for npc in decision.npc_introductions if not npc.sent_for]
-            newcomer = met[0] if len(met) == 1 else None
+            met = [npc.local_ref for npc in decision.npc_introductions if not npc.sent_for and npc.local_ref]
+            local_refs = {ref for ref in met if met.count(ref) == 1}
+            if len(met) != 1:
+                local_refs.discard("newcomer")
             decision.relationship_changes = _bound_relationship_changes(
-                draft.relationship_changes, relations or {}, set(known_cast or ()), newcomer)
+                draft.relationship_changes, relations or {}, set(known_cast or ()), local_refs)
             decision.player_item_handoffs = [
-                handoff.model_copy(update={"newcomer_name": newcomer}) if handoff.newcomer_name else handoff
-                for handoff in decision.player_item_handoffs if newcomer or not handoff.newcomer_name
+                handoff for handoff in decision.player_item_handoffs
+                if not handoff.newcomer_ref or handoff.newcomer_ref in local_refs
             ]
             self.audit.append(
                 {

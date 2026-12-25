@@ -32,10 +32,10 @@ async def _prepared_turn(db_session):
     authority = TurnAuthority(
         campaign_id=cid, trigger_turn_id=user.id, player_input=text, target_scene_id=scene,
         action_sequence=execution.model_dump(mode="json"),
-        allowed_new_npcs=[PlannedNpcIntroduction(canonical_name=BOY, role="продавец сухарей",
+        allowed_new_npcs=[PlannedNpcIntroduction(canonical_name=BOY, local_ref="npc:1", role="продавец сухарей",
                                                  reason="Носит сухари на продажу.")],
         newcomer_item_handoffs=[NewcomerItemHandoff(
-            item_id=letter, newcomer_name=BOY, evidence="Мальчонка сжимает письмо в ладони.")],
+            item_id=letter, newcomer_ref="npc:1", evidence="Мальчонка сжимает письмо в ладони.")],
     )
     return hero, item, user, execution, authority
 
@@ -88,12 +88,12 @@ async def test_the_compiled_plan_defers_the_newcomer_handoff_instead_of_dropping
     accepted = "Мальчонка сжимает письмо в ладони."
     decision = TurnOutcomeDecision(
         action_outcomes=[ActionOutcomeDecision(action_index=0, resolution="auto_success", observable_outcome=accepted)],
-        player_item_handoffs=[PlayerItemHandoff(item_id=letter, newcomer_name=BOY, offer_evidence=offer,
+        player_item_handoffs=[PlayerItemHandoff(item_id=letter, newcomer_ref="npc:1", offer_evidence=offer,
                                                 evidence=accepted, after_action_index=0)],
     )
     plan = await ActionPlanCompiler(db_session).compile(cid, PlayerIntentContract(summary=offer, actions=[
         PlayerActionIntent(action_type="interaction", intent=offer)]), decision, player_input=offer)
-    assert [(h.item_id, h.newcomer_name) for h in plan.newcomer_item_handoffs] == [(letter, BOY)]
+    assert [(h.item_id, h.newcomer_ref) for h in plan.newcomer_item_handoffs] == [(letter, "npc:1")]
     assert not any(step.inventory_operation == "give" for step in plan.action_sequence.steps)
 
 
@@ -137,5 +137,5 @@ async def test_resolver_binds_the_newcomer_recipient_to_the_single_person_met():
         PlayerIntentContract(summary=offer, actions=[PlayerActionIntent(action_type="interaction", intent=offer)]),
         known_cast={str(hero): "Гать"},
     )
-    assert [(h.item_id, h.recipient_id, h.newcomer_name) for h in decision.player_item_handoffs] == [
-        (coin, None, decision.npc_introductions[0].canonical_name)]
+    assert [(h.item_id, h.recipient_id, h.newcomer_ref) for h in decision.player_item_handoffs] == [
+        (coin, None, decision.npc_introductions[0].local_ref)]

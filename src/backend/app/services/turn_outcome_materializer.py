@@ -142,10 +142,11 @@ class TurnOutcomeMaterializer:
             known_names.add(key)
             authority.relationship_changes = [
                 change.bind_newcomer(character.id)
-                if change.newcomer_name and identity_key(change.newcomer_name) == key else change
+                if change.newcomer_ref and change.newcomer_ref == introduction.local_ref else change
                 for change in authority.relationship_changes
             ]
-            await self._give_to_newcomer(authority, key, character.id)
+            if introduction.local_ref and not introduction.sent_for:
+                await self._give_to_newcomer(authority, introduction.local_ref, character.id)
 
         item_ids: list[UUID] = []
         disclosed_contents = (await revealed_item_contents(self._session, authority.campaign_id)
@@ -280,7 +281,7 @@ class TurnOutcomeMaterializer:
         from app.services.action_sequence_executor import ActionSequenceExecutor
         from app.services.turn_planner import ActionStepPlan
 
-        handoffs = [h for h in authority.newcomer_item_handoffs if identity_key(h.newcomer_name) == key]
+        handoffs = [h for h in authority.newcomer_item_handoffs if h.newcomer_ref == key]
         sequence_id = (authority.action_sequence or {}).get("sequence_id")
         if not handoffs or not sequence_id:
             return

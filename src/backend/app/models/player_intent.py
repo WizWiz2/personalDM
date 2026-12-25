@@ -14,6 +14,7 @@ from app.models.item_state import (
 )
 from app.models.turn_authority import (
     FactClaim,
+    LocalNpcRef,
     OpenedThread,
     RelationshipChange,
     PlannedItemIntroduction,
@@ -247,6 +248,7 @@ class OutcomeNpcIntroduction(BaseModel):
     canonical_name: str = Field(min_length=2, max_length=120)
     identity_reference: str | None = Field(default=None, max_length=120)
     existing_entity_id: UUID | None = None
+    local_ref: LocalNpcRef | None = None
     role: str = Field(min_length=2, max_length=200)
     current_goal: str | None = Field(default=None, max_length=500)
     description: str = Field(min_length=32, max_length=800)
@@ -282,16 +284,16 @@ class PlayerItemHandoff(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
     item_id: UUID
-    # None only for the person met this turn (newcomer_name), who has no ID until materialized.
+    # None only for the person met this turn (newcomer_ref), who has no ID until materialized.
     recipient_id: UUID | None = None
-    newcomer_name: str | None = Field(default=None, max_length=120)
+    newcomer_ref: LocalNpcRef | None = None
     offer_evidence: str = Field(min_length=5, max_length=500)
     evidence: str = Field(min_length=5, max_length=500)
     after_action_index: int | None = Field(default=None, ge=0, le=7)
 
     @model_validator(mode="after")
     def one_recipient(self):
-        if (self.recipient_id is None) == (self.newcomer_name is None):
+        if (self.recipient_id is None) == (self.newcomer_ref is None):
             raise ValueError("a handoff has a cast recipient or this turn's newcomer, not both")
         return self
 

@@ -712,11 +712,11 @@ class ActionPlanCompiler:
                 if request and request.operation in {"take", "store"}:
                     continue  # the accepted request already compiles its exact handoff once
             giving_step = existing_inventory(handoff.item_id, handoff.after_action_index)
-            if handoff.newcomer_name:
+            if handoff.newcomer_ref:
                 # The person met this turn receives it once materialized, by the same executor.
                 if giving_step is None:
                     newcomer_handoffs.append(NewcomerItemHandoff(
-                        item_id=handoff.item_id, newcomer_name=handoff.newcomer_name,
+                        item_id=handoff.item_id, newcomer_ref=handoff.newcomer_ref,
                         evidence=handoff.evidence, after_action_index=handoff.after_action_index))
                 continue
             if giving_step is not None:
@@ -773,6 +773,8 @@ class ActionPlanCompiler:
             PlannedNpcIntroduction(
                 canonical_name=item.canonical_name,
                 identity_reference=item.identity_reference,
+                existing_entity_id=item.existing_entity_id,
+                local_ref=item.local_ref,
                 role=item.role,
                 description=item.description,
                 appearance=item.appearance,

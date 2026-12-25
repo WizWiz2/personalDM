@@ -115,7 +115,7 @@ async def test_a_loan_from_the_person_met_this_turn_becomes_a_debt_with_them(db_
     draft = RelationshipChangeDraft(op="new", subject=str(hero), object="newcomer", relation_type="долг",
                                     description="должна хозяйке медяк до полудня")
     assert _bound_relationship_changes([draft], {}, {str(hero)}) == []  # no newcomer this turn
-    [change] = _bound_relationship_changes([draft], {}, {str(hero)}, "Хозяйка таверны")
+    [change] = _bound_relationship_changes([draft], {}, {str(hero)}, {"newcomer"})
 
     turns = TurnRepository(db_session)
     user = await turns.create(cid, TurnCreate(role="user", content="Одолжи медяк.", scene_id=scene))
@@ -123,7 +123,7 @@ async def test_a_loan_from_the_person_met_this_turn_becomes_a_debt_with_them(db_
                                                    parent_turn_id=user.id))
     authority = TurnAuthority(
         campaign_id=cid, trigger_turn_id=user.id, player_input=user.content, target_scene_id=scene,
-        allowed_new_npcs=[PlannedNpcIntroduction(canonical_name="Хозяйка таверны", role="хозяйка",
+        allowed_new_npcs=[PlannedNpcIntroduction(canonical_name="Хозяйка таверны", local_ref="newcomer", role="хозяйка",
                                                  reason="Стоит за стойкой.")],
         relationship_changes=[change],
     )
