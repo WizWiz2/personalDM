@@ -23,6 +23,8 @@ def test_runtime_manifest_is_available_as_read_only_debug_endpoint(client: TestC
     assert payload["narration_pipeline"]
     assert payload["guards"]
     assert "build_commit" in payload
+    from app.config import settings
+    assert payload["te2_semantic_mode"] == settings.TE2_SEMANTIC_MODE
 
 
 def test_campaign_debugger_exposes_publication_trace_ui(client: TestClient) -> None:

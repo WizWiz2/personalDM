@@ -1,4 +1,5 @@
 import asyncio
+import logging
 import os
 from contextlib import asynccontextmanager
 
@@ -39,6 +40,11 @@ async def lifespan(app: FastAPI):
         exist_ok=True,
     )
     print("[personalDM] Starting backend server")
+    if settings.TE2_SEMANTIC_MODE != "writer":
+        logging.getLogger(__name__).warning(
+            "PDM_TE2_SEMANTIC_MODE=%s. Legacy semantic proposals remain enabled. "
+            "Typed outcomes still publish synchronously.", settings.TE2_SEMANTIC_MODE,
+        )
     print(f"[personalDM] Data dir: {settings.DATA_DIR}")
     print(
         f"[personalDM] Text provider: {settings.TEXT_PROVIDER} "

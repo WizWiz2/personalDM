@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import HTMLResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.config import settings
 from app.db.engine import get_session
 from app.db.repositories.job_repo import PostTurnJobRepository
 from app.models.memory_ops import MemoryMaintenanceRequest
@@ -35,6 +36,7 @@ async def debugger_runtime_manifest():
     manifest["build_commit"] = (
         os.getenv("PDM_BUILD_COMMIT") or os.getenv("GITHUB_SHA") or "unknown"
     )
+    manifest["te2_semantic_mode"] = settings.TE2_SEMANTIC_MODE
     manifest["source"] = "runtime_manifest"
     return manifest
 
