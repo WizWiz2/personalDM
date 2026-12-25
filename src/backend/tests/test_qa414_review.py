@@ -288,6 +288,66 @@ async def test_independent_debt_survives_later_failed_take(db_session, requires,
     assert (len(auth.relationship_changes), len(auth.opened_threads)) == (expected, expected)
 
 
+async def test_invalid_optional_offscreen_identity_keeps_independent_observation():
+    """An unsupported offscreen identity must neither appear nor veto the inspection."""
+    from types import SimpleNamespace
+
+    from app.models.player_intent import PlayerActionIntent, PlayerIntentContract
+    from app.models.turn import ChatMessage
+    from app.services.turn_outcome_resolver import TurnOutcomeResolver
+
+    text = "Осматриваю печать на письме. Здесь упомянут Олест?"
+    contract = PlayerIntentContract(
+        summary=text,
+        actions=[
+            PlayerActionIntent(action_type="observation", intent="Осмотреть печать на письме.")
+        ],
+        named_absent_people=["Олест"],
+    )
+
+    class Router:
+        async def generate_json(self, provider, selection, messages, *, response_model, **kwargs):
+            return response_model.model_validate(
+                {
+                    "action_outcomes": [
+                        {
+                            "action_index": 0,
+                            "resolution": "auto_success",
+                            "observable_outcome": "На печати видна трещина.",
+                        }
+                    ],
+                    "npc_introductions": [],
+                    "absent_people": [
+                        {
+                            "cast_id": "newcomer",
+                            "mentioned_name": "Олест",
+                            "canonical_name": "Секретарь",
+                            "role": "секретарь",
+                            "temporary_name": False,
+                            "personal_name_evidence": "Секретарь",
+                            "reason": "Должность указана на письме.",
+                            "description": "Служащий архива, чья должность указана в письме.",
+                            "appearance": "Мужчина средних лет в очках и сером костюме без украшений.",
+                        }
+                    ],
+                    "observable_consequences": ["На печати видна трещина."],
+                }
+            ).model_dump(mode="json")
+
+    decision = await TurnOutcomeResolver(Router()).resolve(
+        SimpleNamespace(),
+        [ChatMessage(role="system", content="Архив.")],
+        text,
+        contract,
+        known_cast={},
+        required_absent=("Олест",),
+    )
+    assert [(a.action_index, a.resolution) for a in decision.action_outcomes] == [
+        (0, "auto_success")
+    ]
+    assert not decision.npc_introductions
+
+
 async def test_narration_quote_alone_cannot_create_a_current_fluent(file_db):
     """Even a unanimous model vote cannot substitute for an authoritative typed outcome.
 

@@ -187,9 +187,8 @@ def test_misspelled_offscreen_mention_can_bind_existing_cast_without_forcing_a_t
     assert decision.npc_introductions[0].canonical_name == "Линия"
     assert decision.npc_introductions[0].existing_entity_id == UUID(person)
     assert decision.npc_introductions[0].sent_for
-    # A source mention cannot legitimize an unrelated newly invented identity.
-    from pydantic import ValidationError
-
-    with pytest.raises(ValidationError, match="frozen"):
-        wire.model_validate({**data, "absent_people": [
-            {**npc, "cast_id": "newcomer", "canonical_name": "Новая служащая"}]})
+    mixed = _outcome_wire_model(0, required_absent=("Линния", "Ира"), known_cast={person: "Линия"})
+    for invalid in ({"cast_id": "newcomer", "canonical_name": "Новая служащая"},
+                    {"mentioned_name": "Неизвестная"}, {"cast_id": "unknown"}):
+        kept = mixed.model_validate({**data, "absent_people": [{**npc, **invalid}, npc]})
+        assert [candidate.cast_id for candidate in kept.absent_people] == [person]

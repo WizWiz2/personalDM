@@ -17,6 +17,9 @@ from pydantic import (
     model_validator,
 )
 
+from pydantic_core import PydanticOmit
+
+from app.services.llm_usage_tracker import record_decision
 from app.models.addressed_response import AddressedResponse, RequestOutcome
 from app.models.game_master import InitiativePolicy
 from app.models.item_state import (
@@ -731,6 +734,29 @@ def _outcome_wire_model(
                 "existing cast ID. Never create a twin for an inflection or misspelling."))))
         absent_model.model_config["json_schema_extra"] = lambda schema: schema.setdefault(
             "required", []).append("mentioned_name")
+    if required_absent is not None:
+        frozen_mentions = {identity_key(name) for name in required_absent}
+
+        def optional_person(value, handler):
+            # Isolate each optional registration. Mandatory action outcomes, item
+            # disclosures and visible NPC slots retain their original validation.
+            try:
+                item = handler(value)
+            except ValidationError as exc:
+                reason = exc.errors(include_input=False)[0]["type"]
+            else:
+                mention = identity_key(getattr(item, "mentioned_name", None) or item.canonical_name)
+                if (mention in frozen_mentions and not item.temporary_name
+                        and _compact(item.personal_name_evidence)
+                        and (item.cast_id in (known_cast or {})
+                             or identity_key(item.canonical_name) == mention)):
+                    return item
+                reason = "unconfirmed_identity"
+            record_decision("validation_failures", "omitted",
+                            {"field": "absent_people", "reason": reason}, role="planner")
+            raise PydanticOmit()
+
+        absent_model = Annotated[absent_model, WrapValidator(optional_person)]
     arrival_type = npc_model | None if allow_introductions else type(None)
     npc_handoff_model = NpcItemHandoff
     player_handoff_model = PlayerItemHandoff
@@ -1107,16 +1133,6 @@ def _outcome_wire_model(
             if thread_sources and move is not None and getattr(self.thread_reviews, move.thread_id).status != "active":
                 # The draft's own review closed this thread: its review wins, the move is void (no retry).
                 self.world_move = move = None
-            def mention(item):
-                return identity_key(getattr(item, "mentioned_name", None) or item.canonical_name)
-
-            if required_absent is not None and any(
-                mention(item) not in {identity_key(name) for name in required_absent}
-                or (item.cast_id not in (known_cast or {}) and identity_key(item.canonical_name) != mention(item))
-                for item in self.absent_people
-                if not item.temporary_name and _compact(item.personal_name_evidence)
-            ):
-                raise ValueError("Offscreen people must be the personal identities frozen from player input, not roles in document text")
             for index, effect in (required_effects or {}).items():
                 if outcomes.get(index) is None or outcomes[index].resolution != "auto_success":
                     continue

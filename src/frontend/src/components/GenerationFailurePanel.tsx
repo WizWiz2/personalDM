@@ -36,12 +36,7 @@ function failureSummary(generation: GenerationRun): string {
   if (/scene development|agenda source|unpublished npc|npc initiative/.test(error)) {
     return 'Служебный этап развития сцены не смог безопасно зафиксировать инициативу NPC. Ход сохранён как необработанный.'
   }
-  const raw = (generation.error ?? '').trim()
-  if (raw) {
-    const short = raw.length > 220 ? `${raw.slice(0, 220)}…` : raw
-    return `Игровой pipeline не смог завершить этот ход. Техническая причина: ${short}`
-  }
-  return 'Игровой pipeline не смог завершить этот ход. Ход сохранён как необработанный и не считается выполненным.'
+  return 'Ход сохранён, но выполнить его не удалось. Попробуйте ещё раз.'
 }
 
 type Decision = Extract<GenerationTraceEntry, { kind: 'decision' }>
@@ -98,7 +93,6 @@ export function GenerationFailurePanel({
   return <div className="generation-failure-panel" role="alert">
     <strong>{generation.status === 'cancelled' ? 'Обработка хода остановлена.' : 'Мастер не смог обработать ход.'}</strong>
     <span>{failureSummary(generation)}</span>
-    {reason && <span className="generation-failure-reason">Итог: {reason}</span>}
     {attempts.length > 0 && <details className="generation-failure-checks">
       <summary>Нарушения проверок · попыток: {attempts.length}</summary>
       <ol>
@@ -124,6 +118,6 @@ export function GenerationFailurePanel({
         <Icons.settings />{showTechnical ? 'Скрыть причину' : 'Техническая причина'}
       </button>
     </div>
-    {showTechnical && <pre className="generation-technical-error">{technical}</pre>}
+    {showTechnical && <pre className="generation-technical-error">{[reason, technical].filter(Boolean).join('\n')}</pre>}
   </div>
 }
