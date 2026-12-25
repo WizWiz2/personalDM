@@ -51,16 +51,6 @@ class NarrationViolation(BaseModel):
         }
 
 
-class NewcomerBeat(BaseModel):
-    """A person the beat owner brings in who takes a line or an act of their own in the prose."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    name: str = Field(min_length=2, max_length=120)
-    kind: Literal["speech", "act"]
-    evidence: str = Field(min_length=1)
-
-
 class RouteDisclosure(BaseModel):
     """A definite public route the speaker gives, with a registered endpoint or parent."""
 
@@ -94,9 +84,6 @@ class GrantedBeat(BaseModel):
     cast_id: str = Field(min_length=1, max_length=64)
     kind: Literal["speech", "refusal", "leave", "act"]
     evidence: str = Field(min_length=1)
-    # The personal name the owner gives for themself in this beat (nominative), else null.
-    revealed_name: str | None = Field(default=None, max_length=120)
-    newcomer: NewcomerBeat | None = None
     route_disclosures: list[RouteDisclosure] = Field(default_factory=list, max_length=2)
 
     def failure(self, owner_id: object, owner_name: str, prose: str) -> str | None:

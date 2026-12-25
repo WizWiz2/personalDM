@@ -137,9 +137,7 @@ class TurnSaga:
             "required, except that beat_owner, when set, takes this beat itself: it may speak, "
             "refuse, leave or act, and you return the prose with beat = {cast_id: beat_owner.id, "
             "kind, evidence: the exact prose fragment of that beat, for act/leave a sentence whose "
-            "subject is beat_owner, revealed_name: the personal name beat_owner gives for themself "
-            "in that beat, nominative, else null, newcomer: the person beat_owner brought in, if they "
-            "speak or act here, as {name as in the prose, kind: speech|act, evidence}, else null}. "
+            "subject is beat_owner}. Use only the authorized identities and arrivals. "
             "The approved_world_move, if present, is an executed independent "
             "story development tied to an existing conflict. Depict its specific "
             "observable outcome, not a vague ominous hint. A typed npc_move may "
@@ -611,12 +609,6 @@ class TurnSaga:
             token_count = (narration.telemetry.get("usage") or {}).get("completion_tokens")
             if world_frame:
                 await world_frame.assert_unchanged(self._session, campaign_id)
-            materialized_outcome = await materializer.reveal_published_name(
-                authority, narration.beat, materialized_outcome, user_turn.id
-            )
-            materialized_outcome = await materializer.introduce_published_newcomer(
-                authority, narration.beat, narration.text, materialized_outcome, user_turn.id
-            )
             context_metadata["turn_materialization"]["introduced_character_ids"] = [
                 str(value) for value in materialized_outcome.introduced_character_ids
             ]

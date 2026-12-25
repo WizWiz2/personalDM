@@ -447,8 +447,7 @@ async def deterministic_generate_json(self, messages, config, api_key=None, **kw
                 "cast_id": owner_id,
                 "kind": "speech",
                 "evidence": evidence,
-                "revealed_name": None,
-                "newcomer": None,
+                "route_disclosures": [],
             },
         }, ensure_ascii=False)
     else:

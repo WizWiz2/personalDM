@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from uuid import UUID, uuid5
 
 from sqlalchemy import delete, func, select
@@ -23,18 +23,15 @@ from app.db.tables import (
     SceneParticipant,
     Turn,
 )
-from app.models.addressed_response import AddressedResponse
 from app.models.character import CharacterCreate
 from app.models.entity import EntityCreate, EntityType
 from app.models.location import LocationCreate
-from app.models.narration_validation import GrantedBeat
-from app.models.turn_authority import PlannedNpcIntroduction, TurnAuthority
+from app.models.turn_authority import TurnAuthority
 from app.services.action_item_creation import return_units, take_units
 from app.services.entity_identity import identity_key
 from app.services.item_state_authority import load_item_states
 from app.services.item_content_authority import revealed_item_contents
 from app.services.name_identity_contract import NEEDS_NAME_FIELD, given_name_collides
-from app.services.turn_authority_resolvers import AuthorityResolutionError, NpcIntroductionResolver
 
 
 @dataclass(frozen=True)
@@ -378,57 +375,7 @@ class TurnOutcomeMaterializer:
             authority.present_character_names.append(character.canonical_name)
         return character
 
-    async def introduce_published_newcomer(self, authority: TurnAuthority, beat, prose, outcome, source_turn_id):
-        """A person a present beat owner brings in through an executed step, who then speaks or acts
-        in the published prose, joins the scene by the planned-introduction path (7b T7 «речник»)."""
-        newcomer = beat.newcomer if beat else None
-        if outcome.introduced_character_ids:
-            return outcome  # This turn's typed newcomer is the one the prose shows (replay15 r6 «Путник 2»).
-        if not (newcomer and authority.beat_owner_id and authority.target_scene_id) or not any(
-            step["status"] == "completed" for step in authority.executed_steps()
-        ):
-            return outcome
-        claim = GrantedBeat(cast_id=newcomer.name, kind=newcomer.kind, evidence=newcomer.evidence)
-        if claim.failure(newcomer.name, newcomer.name, prose):
-            return outcome
-        known = await self._entities.list_by_campaign(authority.campaign_id, entity_type="character")
-        occupied = {identity_key(name) for entity in known for name in (entity.canonical_name, *entity.aliases)}
-        try:
-            [introduction] = NpcIntroductionResolver.sanitize_introductions(
-                [PlannedNpcIntroduction(canonical_name=newcomer.name, role=newcomer.name, temporary_name=True,
-                                        reason=f"Приведён: {authority.beat_owner_name}")],
-                occupied_canonical_keys=occupied, locale_text=authority.player_input,
-            )
-        except (AuthorityResolutionError, ValueError):
-            return outcome
-        if identity_key(introduction.canonical_name) in occupied:
-            return outcome
-        character = await self._create(authority, introduction, source_turn_id)
-        await self._journal(source_turn_id, MaterializedTurnOutcome(introduced_character_ids=(character.id,)))
-        return replace(outcome, introduced_character_ids=(*outcome.introduced_character_ids, character.id))
-
-    async def reveal_published_name(self, authority: TurnAuthority, beat, outcome, source_turn_id):
-        """The narrator voices the beat owner, so a name it types in the owner's own published beat is
-        that owner's (B5 T1 «Степаном меня зовут» never left «Рыбак у пристани»)."""
-        if not (beat and beat.revealed_name and authority.beat_owner_id) or beat.revealed_name not in beat.evidence:
-            return outcome
-        authority.addressed_response = (authority.addressed_response or AddressedResponse()).model_copy(
-            update={"speaker_id": authority.beat_owner_id, "speaker_name": authority.beat_owner_name,
-                    "revealed_name": beat.revealed_name, "name_evidence": beat.evidence})
-        try:
-            update = await self._reveal_identity(
-                authority, source_turn_id, confirmed_by_published_beat=True,
-            )
-        except ValueError:
-            return outcome  # An established personal name is never overwritten.
-        if not update:
-            return outcome
-        await self._journal(source_turn_id, MaterializedTurnOutcome(identity_updates=(update,)))
-        return replace(outcome, identity_updates=(*outcome.identity_updates, update))
-
-    async def _reveal_identity(
-        self, authority, source_turn_id, *, confirmed_by_published_beat=False,
-    ) -> IdentityUpdate | None:
+    async def _reveal_identity(self, authority: TurnAuthority, source_turn_id: UUID) -> IdentityUpdate | None:
         response = authority.addressed_response
         if not response or not response.revealed_name:
             return None
@@ -441,8 +388,8 @@ class TurnOutcomeMaterializer:
         if identity_key(row.canonical_name) == identity_key(response.revealed_name):
             return None
         fields = json.loads(row.custom_fields or "{}")
-        if not fields.get("temporary_name") and not confirmed_by_published_beat:
-            return None  # Planner intent is not confirmation.
+        if not fields.get("temporary_name"):
+            return None  # Only a temporary designation can be promoted.
         known = await self._entities.list_by_campaign(authority.campaign_id)
         taken = {
             identity_key(name) for entity in known if entity.id != response.speaker_id
@@ -472,16 +419,6 @@ class TurnOutcomeMaterializer:
                         entity_id=row.id,
                     )
                 )
-        if not fields.get("temporary_name"):
-            if identity_key(response.revealed_name) in {
-                identity_key(name) for name in aliases
-            }:
-                return None
-            # Alternate confirmed name of the same physical NPC; no duplicate entity.
-            aliases.append(response.revealed_name)
-            row.aliases = json.dumps(aliases, ensure_ascii=False)
-            await self._session.flush()
-            return update
         # A designation becomes an alias only if the player read it; a planner's role label
         # («Хозяин или служащий трактира») never shown in prose is no name.
         shown = " ".join([response.name_evidence or "", *(await self._session.execute(

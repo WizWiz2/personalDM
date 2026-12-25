@@ -21,7 +21,7 @@ from app.services.narration_publication_guard import NarrationPublicationGuard
 from app.services.scene_lifecycle import SceneLifecycleService
 from app.services.turn_authority_planner import CoordinatedTurnPlan
 from app.services.turn_authority_service import TurnAuthorityService
-from app.services.turn_outcome_materializer import MaterializedTurnOutcome, TurnOutcomeMaterializer
+from app.services.turn_outcome_materializer import TurnOutcomeMaterializer
 from app.services.turn_outcome_resolver import _outcome_wire_model
 from app.services.turn_undo_service import TurnUndoService
 from app.services.turn_world_frame import TurnWorldFrame
@@ -197,7 +197,7 @@ async def test_name_revelation_keeps_id_and_old_designation_and_can_be_undone(db
 
 
 @pytest.mark.asyncio
-async def test_a_name_the_owner_gives_in_its_published_beat_promotes_its_designation(db_session):
+async def test_only_typed_response_promotes_the_designation_before_narration(db_session):
     campaign_id, _, location, scene = await world(db_session)
     entities = EntityRepository(db_session)
     npc = await entities.create_character(campaign_id, CharacterCreate(
@@ -211,14 +211,12 @@ async def test_a_name_the_owner_gives_in_its_published_beat_promotes_its_designa
     ), user.id)
     authority.beat_owner_id, authority.beat_owner_name = npc.id, "Рыбак у пристани"
     materializer = TurnOutcomeMaterializer(db_session)
-    beat = GrantedBeat(cast_id=str(npc.id), kind="speech", evidence="— Степаном меня зовут.")
-
-    unchanged = await materializer.reveal_published_name(
-        authority, beat.model_copy(update={"revealed_name": "Прохор"}), MaterializedTurnOutcome(), user.id)
-    outcome = await materializer.reveal_published_name(
-        authority, beat.model_copy(update={"revealed_name": "Степан"}), MaterializedTurnOutcome(), user.id)
-
+    unchanged = await materializer.materialize(authority, source_turn_id=user.id)
     assert not unchanged.identity_updates
+    authority.addressed_response = AddressedResponse(
+        speaker_id=npc.id, speaker_name="Рыбак у пристани",
+        revealed_name="Степан", name_evidence="— Степаном меня зовут.")
+    outcome = await materializer.materialize(authority, source_turn_id=user.id)
     assert (await entities.get_character(npc.id)).canonical_name == "Степан"
     assert [update.previous_name for update in outcome.identity_updates] == ["Рыбак у пристани"]
     # The next turn's facts carry the promoted name as present, not the role label (A10 T14).
@@ -260,7 +258,7 @@ async def test_an_unshown_planner_designation_is_not_kept_as_alias(db_session):
 
 
 @pytest.mark.asyncio
-async def test_a_person_the_owner_brings_in_who_speaks_in_prose_joins_the_scene(db_session):
+async def test_service_requires_typed_arrival_to_add_a_participant(db_session):
     campaign_id, _, location, scene = await world(db_session)
     entities = EntityRepository(db_session)
     host = await entities.create_character(campaign_id, CharacterCreate(
@@ -271,22 +269,17 @@ async def test_a_person_the_owner_brings_in_who_speaks_in_prose_joins_the_scene(
         player_intent="Прошу свести с речником.", resolution="conversation",
     ), user.id)
     authority.beat_owner_id, authority.beat_owner_name = host.id, "Степан Лукич"
-    prose = "Степан Лукич подзывает речника. Речник садится напротив. «Белова знаю», — говорит речник."
-    beat = GrantedBeat(cast_id=str(host.id), kind="act", evidence="Степан Лукич подзывает речника.",
-                       newcomer={"name": "Речник", "kind": "speech", "evidence": "«Белова знаю»"})
-    materializer = TurnOutcomeMaterializer(db_session)
-
-    idle = await materializer.introduce_published_newcomer(authority, beat, prose, MaterializedTurnOutcome(), user.id)
     authority.action_sequence = {"steps": [{"action_type": "service", "status": "completed"}]}
-    outcome = await materializer.introduce_published_newcomer(authority, beat, prose, MaterializedTurnOutcome(), user.id)
-
+    materializer = TurnOutcomeMaterializer(db_session)
+    idle = await materializer.materialize(authority, source_turn_id=user.id)
     assert not idle.introduced_character_ids
+    authority.allowed_new_npcs = [introduction().model_copy(update={
+        "canonical_name": "Речник", "role": "речник", "local_ref": "npc:1",
+    })]
+    outcome = await materializer.materialize(authority, source_turn_id=user.id)
     [new_id] = outcome.introduced_character_ids
     assert new_id in await SceneRepository(db_session).get_participants(scene.id)
     assert "Речник" in authority.present_character_names
-    # replay15 r6: a turn that already typed its newcomer gets no prose twin («Путник 2»).
-    again = await materializer.introduce_published_newcomer(authority, beat, prose, outcome, user.id)
-    assert again.introduced_character_ids == outcome.introduced_character_ids
 
 
 @pytest.mark.asyncio
@@ -341,3 +334,14 @@ async def test_an_addressee_introduced_this_turn_owns_the_beat_beside_another_np
     ))
 
     assert authority.beat_owner_name == "Продавец"
+
+
+@pytest.mark.parametrize("field,value", [
+    ("revealed_name", "Олест"),
+    ("newcomer", {"name": "Раско", "kind": "act", "evidence": "Раско входит."}),
+])
+def test_narration_grant_has_no_authority_to_create_or_rename_a_person(field, value):
+    with pytest.raises(ValidationError) as error:
+        GrantedBeat.model_validate({"cast_id": "guard", "kind": "speech",
+                                    "evidence": "Я Олест. Раско входит.", field: value})
+    assert error.value.errors()[0]["loc"] == (field,)

@@ -53,8 +53,7 @@ async def test_beat_owner_prose_is_validated_while_the_json_still_streams(db_ses
     owner = uuid4()
     prose = FIRST + SECOND + "\n— Ступай."
     answer = json.dumps({"prose": prose, "beat": {
-        "cast_id": str(owner), "kind": "speech", "evidence": "Ступай", "revealed_name": None,
-        "newcomer": None, "route_disclosures": []}}, ensure_ascii=False)
+        "cast_id": str(owner), "kind": "speech", "evidence": "Ступай", "route_disclosures": []}}, ensure_ascii=False)
     seen: list = []
 
     async def validate(_self, _selection, _authority, candidate_text, **kwargs):
@@ -109,8 +108,7 @@ async def test_a_retried_json_stream_is_not_glued_onto_the_first(db_session, mon
     owner = uuid4()
     prose = FIRST + SECOND + "\n— Ступай."
     answer = json.dumps({"prose": prose, "beat": {
-        "cast_id": str(owner), "kind": "speech", "evidence": "Ступай", "revealed_name": None,
-        "newcomer": None, "route_disclosures": []}}, ensure_ascii=False)
+        "cast_id": str(owner), "kind": "speech", "evidence": "Ступай", "route_disclosures": []}}, ensure_ascii=False)
     checked: list[str] = []
 
     async def validate(_self, _selection, _authority, candidate_text, **kwargs):
