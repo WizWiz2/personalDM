@@ -377,6 +377,7 @@ async def test_planned_npc_is_structurally_visible_before_narration_context(
 @pytest.mark.parametrize("failure", ["narrator", "validator", "rejected"])
 async def test_confirmed_travel_has_a_receipt_when_prose_cannot_publish(db_session, failure):
     from app.providers.llm_provider import LLMProviderError
+    from app.services import provisional_narration
 
     class UnavailableNarrator(_BadNarratorProvider):
         async def generate_stream(self, *args, **kwargs):
@@ -393,6 +394,7 @@ async def test_confirmed_travel_has_a_receipt_when_prose_cannot_publish(db_sessi
         campaign_id=campaign_id, trigger_turn_id=user_turn.id, player_input=user_turn.content,
         scene_disposition="location_transition", target_scene_id=uuid4(),
         source_location_path=["Контора"], target_location_path=["Двор"],
+        present_character_names=["Дежурный"],
         action_sequence={"steps": [{
             "status": "completed", "action_type": "movement",
             "source_location_id": str(uuid4()), "target_location_id": str(uuid4()),
@@ -407,7 +409,15 @@ async def test_confirmed_travel_has_a_receipt_when_prose_cannot_publish(db_sessi
         campaign_id=campaign_id, trigger_turn_id=user_turn.id, scene_id=None,
         narrator_messages=[], narrator_selection=selection, authority=authority,
     )
-    assert result.text == "Текущее место — «Двор»."
+    shown = provisional_narration.read(user_turn.id)
+    provisional_narration.clear(user_turn.id)
+    receipt = "Текущее место — «Двор»."
+    if failure == "rejected":
+        # The opening passed before both continuations failed. Preserve it exactly.
+        assert shown == "Дверь открывает дежурный."
+        assert result.text == f"{shown}\n\n{receipt}"
+    else:
+        assert shown is None and result.text == receipt
     assert result.validation_status == "safe_fallback" and result.validation_run_id
     assert result.beat is None
 
