@@ -85,3 +85,29 @@ def test_only_one_ordinary_own_act_is_mundane():
         PlayerIntentContract(summary="ход", actions=[]),
     ):
         assert not is_mundane_contract(contract)
+
+
+def test_only_controlled_actor_is_injected_and_multiple_actors_stay_closed():
+    from uuid import uuid4
+    from pydantic import ValidationError
+    from app.services.player_intent_interpreter import _intent_wire_model
+    hero, npc = str(uuid4()), str(uuid4())
+    def wire(others):
+        return _intent_wire_model([ChatMessage(role="system", content=(
+            f"Controlled character: {hero}\nPhysically present characters: Вера [id={hero}]{others}"
+        ))])
+    solo = wire("")
+    act = _act(hero)
+    act.pop("actor_id")
+    data = {"summary": RESULT, "actions": [act]}
+    assert solo.model_validate(data).actions[0].actor_id == hero
+    assert all("actor_id" not in variant.get("properties", {})
+               for variant in solo.model_json_schema()["$defs"].values())
+    act["actor_id"] = npc
+    with pytest.raises(ValidationError):
+        solo.model_validate(data)
+    shared = wire(f", Алиса [id={npc}]")
+    assert shared.model_validate(data).actions[0].actor_id == npc
+    act.pop("actor_id")
+    with pytest.raises(ValidationError):
+        shared.model_validate(data)

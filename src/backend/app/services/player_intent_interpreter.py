@@ -8,6 +8,8 @@ from uuid import UUID
 
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, create_model, model_validator
 
+from pydantic.json_schema import SkipJsonSchema
+
 from app.config import settings
 from app.models.item_state import RequestedInventoryAction
 from app.models.player_intent import DayPart, IntentActionType, PlayerIntentContract
@@ -54,7 +56,7 @@ naming oneself, even in imperative form; world_action = a physical attempted act
 inspection, manipulation, inventory, rest), kept even when it may fail; delegated = the player
 asks the master to invent the hero's own act, words or choice instead of stating it ("придумай,
 что я отвечу", "опиши, что я делаю — выдумывай"). Only the player authors the hero: a delegated
-entry is never executed and returns the choice to the player. actor_id = the controlled
+entry is never executed and returns the choice to the player. When present, actor_id = the controlled
 character's ID for their own act, or the ID of the present person asked to perform it.
 Direction and actor are distinct: "Марта, отдай письмо" asks Марта to give it to the player.
 For travel pick place from LOCATION REFERENCES by meaning, not spelling (a spot where an earlier
@@ -410,7 +412,11 @@ def _intent_wire_model(context_messages: list[ChatMessage], references: dict[str
         ))
     if people:
         # The actor is a choice among those physically present; nobody else can act.
-        actor = (Literal[tuple(sorted(people))], ...)
+        # When only the controlled character is present the provider has no
+        # decision to make. Validate explicit IDs from older/local responses too.
+        actor = ((SkipJsonSchema[Literal[controlled_id]], controlled_id)
+                 if controlled_id and set(people) == {controlled_id}
+                 else (Literal[tuple(sorted(people))], ...))
         variants = [v if "Give" in v.__name__ else create_model(v.__name__, __base__=v, actor_id=actor)
                     for v in variants]
     action_model = reduce(or_, variants)
