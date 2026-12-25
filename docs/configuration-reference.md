@@ -85,6 +85,22 @@ Maintenance/simulation:
 - `PDM_CRASH_LOG` — path for faulthandler/unhandled exception log.
 - `PDM_BUILD_COMMIT` — optional build SHA exposed by `/api/debugger/runtime`; GitHub Actions may supply `GITHUB_SHA`.
 
+## Semantic mode
+
+`PDM_TE2_SEMANTIC_MODE` defaults to `legacy`. Startup logs a warning for
+`legacy` and `shadow`. Check the active value in `GET /api/debugger/runtime`
+under `te2_semantic_mode`. The build SHA is supplied by the launcher. Verify the
+imported package path separately when running an editable installation.
+
+| Mode | Background semantics |
+|---|---|
+| `legacy` | Legacy proposals remain available for unmanaged turns. |
+| `shadow` | Adds a read-only comparison with the semantic extractor. |
+| `writer` | Blocks legacy objective FACT and RELATIONSHIP proposals. Only unmanaged turns can enqueue a residual writer. Use this mode for QA-414. |
+
+Synchronous publication of typed outcomes is independent of this switch.
+An empty residual queue alone cannot establish whether a debt was written.
+
 ## Failure semantics
 
 Missing/invalid provider config must fail at provider/role boundary, never silently change world truth. API keys are never exposed by profile/debugger responses. Visual settings do not affect canonical state.

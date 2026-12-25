@@ -6,6 +6,20 @@ Accepted (2026-11-30) as the target canon architecture: TE2 is the single source
 
 Acceptance does not switch the default. `PDM_TE2_SEMANTIC_MODE=writer` stays gated off until deterministic tests and repeated live-model shadow evaluation of a domain show no unexplained divergence. A domain that has cut over keeps no second writer.
 
+## QA-414 amendment on integration/perf-canon
+
+For a turn with a persisted TurnAuthority and interagent protocol v1 or newer,
+the saga publishes typed facts, relationships and thread changes synchronously.
+These writes run in every semantic mode. A residual writer cannot reopen this
+decision during enqueue, replay or direct invocation. Shadow analysis remains
+read-only. For older unmanaged turns in writer mode, the admission audit must
+cite a known receipt effect. A valid ID alone does not prove semantic entailment.
+
+The narrator's granted beat no longer creates people or names. NPC arrivals and
+name disclosures must be authorized before narration. The former residual writer
+rollout plan below remains historical context for unmanaged turns. The default
+stays unchanged pending the owner's decision and live acceptance.
+
 ## Context
 
 The current canon pipeline asks language models to do too many jobs at once: extract outcomes, resolve entity identity, invent free-text fact keys, choose mutation semantics, and emit persistence payloads. This creates semantic drift and makes lexical normalization, synonym lists, regex rules, and case-specific guards tempting. Those techniques do not scale to an open-ended RPG world.
