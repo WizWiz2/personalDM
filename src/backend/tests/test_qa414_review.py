@@ -1,6 +1,6 @@
-"""personalDM integration/perf-canon a6f13da4. Offline review of the QA-413 fixes.
+"""QA-414. Offline regressions from the review of integration/perf-canon at a6f13da4.
 
-Place in src/backend/tests. From src/backend run
+From src/backend run
     PDM_TEXT_PROVIDER=local PDM_TE2_SEMANTIC_MODE=writer python -m pytest -q tests/test_qa414_review.py
 
 Exercises the real services with deterministic model responses. The legacy control
@@ -8,6 +8,8 @@ checks synchronous writes only. None of these tests measures provider or UI late
 """
 
 import pytest
+from sqlalchemy import func, select
+
 from app.config import settings
 from app.db.repositories.turn_repo import TurnRepository
 from app.db.tables import Item, RelationshipAssertion
@@ -25,7 +27,6 @@ from app.services.turn_authority_service import TurnAuthorityService
 from app.services.turn_outcome_materializer import TurnOutcomeMaterializer
 from app.services.turn_planner import ActionSequencePlan, ActionStepPlan
 from app.services.world_initiative_ledger import WorldInitiativeLedger
-from sqlalchemy import func, select
 from tests.test_qa219_regressions import _world
 from tests.test_qa413_newcomer_handoff import BOY
 from tests.test_qa413_shown_prefix import _run
@@ -173,7 +174,7 @@ async def test_legacy_allows_synchronous_typed_writes(file_db, monkeypatch):
 
 
 async def _write_typed_outcome(db_session):
-    cid, _, _, hero, npc, letter, scene = await _world(db_session)
+    cid, _, _, hero, npc, _letter, scene = await _world(db_session)
     turns = TurnRepository(db_session)
     user = await turns.create(
         cid, TurnCreate(role="user", content="В долг до завтра.", scene_id=scene)
@@ -212,7 +213,7 @@ async def test_cast_id_survives_compilation(db_session):
         normalize_outcome_draft,
     )
 
-    cid, room, _, hero, npc, _, scene = await _world(db_session)
+    cid, _room, _, hero, npc, _, _scene = await _world(db_session)
     contract = PlayerIntentContract(summary="Спрашиваю об Алисе.")
     wire = _outcome_wire_model(0, known_cast={str(hero): "Вера", str(npc): "Алиса"})
     intro = {
@@ -242,7 +243,7 @@ async def test_cast_id_survives_compilation(db_session):
 
 @pytest.mark.parametrize(("requires", "expected"), [([0], 1), ([1], 0), ([0, 1], 0), (None, 0)])
 async def test_independent_debt_survives_later_failed_take(db_session, requires, expected):
-    cid, room, _, hero, npc, letter, scene = await _world(db_session)
+    cid, _room, _, hero, npc, letter, scene = await _world(db_session)
     text = "Покупаю у Алисы чернила в долг до полудня. Затем пытаюсь взять чужое письмо."
     user = await TurnRepository(db_session).create(
         cid, TurnCreate(role="user", content=text, scene_id=scene)
@@ -436,10 +437,10 @@ async def test_narration_quote_alone_cannot_create_a_current_fluent(file_db):
 
 
 async def test_local_recipient_and_lender_are_distinct_even_when_labels_change(db_session):
-    from app.models.turn_authority import PlannedNpcIntroduction, NewcomerItemHandoff
+    from app.models.turn_authority import NewcomerItemHandoff, PlannedNpcIntroduction
     from app.services.turn_outcome_resolver import (
-        _bound_relationship_changes,
         RelationshipChangeDraft,
+        _bound_relationship_changes,
     )
 
     cid, _, _, hero, _, letter, scene = await _world(db_session)

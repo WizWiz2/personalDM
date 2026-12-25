@@ -108,3 +108,35 @@ async def test_cleanup_cannot_rewrite_visible_opening(db_session):
     result, shown, _ = await _run(db_session, ["Eгор открывает дверь. Егор кивает."])
     assert shown and all(result.text.startswith(prefix) for prefix in shown)
     assert "Eгор" not in result.text
+
+
+@pytest.mark.asyncio
+async def test_repair_opening_is_visible_while_the_last_sentence_is_still_pending(db_session, monkeypatch):
+    import asyncio
+
+    ready = asyncio.Event()
+    publish = provisional_narration.publish
+
+    def observe(turn_id, prefix):
+        publish(turn_id, prefix)
+        if provisional_narration.read(turn_id) == OPENING:
+            ready.set()
+
+    original = _Narrator.generate_stream
+
+    async def delayed_tail(self, messages, *args, **kwargs):
+        if not self.calls:
+            async for token in original(self, messages, *args, **kwargs):
+                yield token
+            return
+        self.calls.append(messages)
+        yield OPENING + " "
+        # Release the tail only after validated text has reached the real preview store.
+        await asyncio.wait_for(ready.wait(), timeout=2)
+        yield "Дежурный ждёт ответа."
+
+    monkeypatch.setattr(provisional_narration, "publish", observe)
+    monkeypatch.setattr(_Narrator, "generate_stream", delayed_tail)
+    result, shown, _ = await _run(db_session, ["Рэт говорит: «Я вхожу». Рэт выбирает стул."])
+    assert shown[0] == OPENING
+    assert result.text == OPENING + " Дежурный ждёт ответа."
