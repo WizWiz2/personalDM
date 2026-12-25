@@ -22,8 +22,126 @@ from app.services.turn_authority_service import TurnAuthorityService
 from app.services.turn_outcome_materializer import TurnOutcomeMaterializer
 from app.services.turn_planner import ActionSequencePlan, ActionStepPlan
 from tests.test_qa219_regressions import _world
+from tests.test_qa413_newcomer_handoff import BOY
 
 pytestmark = [pytest.mark.interagent_contract_enforced, pytest.mark.asyncio]
+
+
+async def test_newcomer_receipt_and_both_payloads_agree(file_db):
+    async with file_db() as session:
+        await _check_custody(session, file_db)
+
+
+async def _check_custody(db_session, file_db):
+    cid, _, _, hero, npc, letter, scene = await _world(db_session)
+    item = await db_session.get(Item, str(letter))
+    item.current_owner_id = str(hero)
+    await db_session.flush()
+    from types import SimpleNamespace
+
+    from app.models.item_state import ItemStateSnapshot
+    from app.models.player_intent import PlayerActionIntent, PlayerIntentContract
+    from app.models.turn import ChatMessage
+    from app.services.turn_outcome_resolver import TurnOutcomeResolver
+
+    offer = "Покличу мальчонку и вложу письмо ему в ладонь."
+
+    class Router:
+        async def generate_json(self, provider, selection, messages, *, response_model, **kwargs):
+            return response_model.model_validate(
+                {
+                    "action_outcomes": [
+                        {
+                            "action_index": 0,
+                            "resolution": "auto_success",
+                            "safe_mundane": True,
+                            "npc_response": "accepted",
+                            "observable_outcome": "Мальчонка подходит.",
+                        }
+                    ],
+                    "npc_introductions": [
+                        {
+                            "cast_id": "newcomer",
+                            "canonical_name": BOY,
+                            "role": "продавец сухарей",
+                            "reason": "Подошёл на оклик.",
+                            "description": "Худой мальчонка с корзинкой сухарей на сгибе локтя.",
+                            "appearance": "Вихрастый, в латаной рубахе, босой, с цепким взглядом.",
+                        }
+                    ],
+                    "player_item_handoffs": [
+                        {
+                            "item_id": str(letter),
+                            "recipient_id": "newcomer",
+                            "offer_evidence": "вложу письмо ему в ладонь",
+                            "evidence": "Мальчонка сжимает письмо.",
+                            "after_action_index": 0,
+                        }
+                    ],
+                    "observable_consequences": ["Мальчонка сжимает письмо."],
+                }
+            ).model_dump(mode="json")
+
+    from app.services.planning_context import ITEM_POSITIONS_HEADER
+
+    letter_state = ItemStateSnapshot(
+        item_id=letter, name="письмо Оста Эндлина", owner_id=hero, owner_name="Вера"
+    )
+    context = "\n".join(
+        [
+            "Архив.",
+            f"Controlled character: {hero}",
+            f"Physically present characters: Вера [id={hero}], Алиса [id={npc}]",
+            ITEM_POSITIONS_HEADER,
+            letter_state.model_dump_json(),
+        ]
+    )
+    contract = PlayerIntentContract(
+        summary=offer, actions=[PlayerActionIntent(action_type="interaction", intent=offer)]
+    )
+    decision = await TurnOutcomeResolver(Router()).resolve(
+        SimpleNamespace(),
+        [ChatMessage(role="system", content=context)],
+        offer,
+        contract,
+        known_cast={str(hero): "Вера", str(npc): "Алиса"},
+    )
+    from app.services.action_plan_compiler import ActionPlanCompiler
+
+    plan = await ActionPlanCompiler(db_session).compile(cid, contract, decision, player_input=offer)
+    user = await TurnRepository(db_session).create(
+        cid, TurnCreate(role="user", content=offer, scene_id=scene)
+    )
+    seq = plan.action_sequence
+    execution = await ActionSequenceExecutor(db_session).execute(cid, scene, user.id, seq)
+    plan.scene_transition.execution_report = execution.model_dump(mode="json")
+    auth = await TurnAuthorityService(db_session).build(
+        campaign_id=cid,
+        trigger_turn_id=user.id,
+        player_input=offer,
+        source_scene_id=scene,
+        target_scene_id=scene,
+        plan=plan,
+        acting_character_id=None,
+    )
+    outcome = await TurnOutcomeMaterializer(db_session).materialize(auth, source_turn_id=user.id)
+    await db_session.commit()
+    (boy,) = outcome.introduced_character_ids
+    async with file_db() as reader:
+        item = await reader.get(Item, str(letter))
+    assert (
+        item.current_owner_id == str(boy) == auth.inventory_receipts()[-1]["item_result_owner_id"]
+    )
+    owners = {
+        name: next(
+            row["owner_id"] for row in payload["item_states"] if row["item_id"] == str(letter)
+        )
+        for name, payload in [
+            ("validator", auth.validator_payload()),
+            ("narrator", auth.narrator_payload()),
+        ]
+    }
+    assert owners == {"validator": str(boy), "narrator": str(boy)}
 
 
 async def test_cast_id_survives_compilation(db_session):

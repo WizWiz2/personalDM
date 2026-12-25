@@ -12,9 +12,8 @@ from app.db.repositories.campaign_setup_repo import CampaignSetupRepository
 from app.db.repositories.entity_repo import EntityRepository
 from app.db.repositories.scene_repo import SceneRepository
 from app.models.turn_authority import ExistingNpcArrival, TurnAuthority
-from app.db.tables import Entity, Item, Location
+from app.db.tables import Entity, Location
 from app.services.entity_identity import identity_key
-from app.services.item_state_authority import load_item_states
 from app.services.scene_state_service import SceneStateService
 from app.services.canon_view import build_canon_view
 from app.services.turn_authority_planner import CoordinatedTurnPlan
@@ -275,22 +274,7 @@ class TurnAuthorityService:
                 "planned": plan.action_sequence.model_dump(mode="json"),
             }
 
-        # Only read typed DB custody; never infer ownership from storyteller prose.
-        # Thin authority contract tests inject repository doubles without a DB
-        # session. Their typed cast behavior must remain independently testable.
-        item_rows = []
-        if callable(getattr(self._session, "execute", None)):
-            item_rows = (await self._session.execute(
-                select(Entity.canonical_name, Item.current_owner_id, Item.current_location_id)
-                .join(Item, Item.entity_id == Entity.id)
-                .where(Entity.campaign_id == str(campaign_id), Entity.entity_type == "item")
-            )).all()
         current_location_id = str(target_state.location_id) if target_state and target_state.location_id else None
-        unavailable_items = [
-            name for name, owner_id, item_location_id in item_rows
-            if owner_id != str(campaign.player_character_id or "")
-            and (owner_id is not None or item_location_id != current_location_id)
-        ]
         authority = TurnAuthority(
             place_frame=await self._place_frame(campaign_id, current_location_id),
             campaign_id=campaign_id,
@@ -332,10 +316,6 @@ class TurnAuthorityService:
             allowed_new_places=(list(plan.place_introductions)
                                 if plan and plan.resolution not in {"failure", "uncertain"} else []),
             object_names=(list(target_state.object_names) if target_state else []),
-            item_states=(await load_item_states(self._session, campaign_id)
-                         if isinstance(self._session, AsyncSession) else []),
-            item_states_loaded=isinstance(self._session, AsyncSession),
-            unavailable_item_names=unavailable_items,
             world_move=world_move,
             resolution=(plan.resolution if plan else "conversation"),
             identity_reveal_requested=(

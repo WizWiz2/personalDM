@@ -31,6 +31,7 @@ from app.models.narration_validation import GrantedBeat
 from app.models.turn_authority import PlannedNpcIntroduction, TurnAuthority
 from app.services.action_item_creation import return_units, take_units
 from app.services.entity_identity import identity_key
+from app.services.item_state_authority import load_item_states
 from app.services.item_content_authority import revealed_item_contents
 from app.services.name_identity_contract import NEEDS_NAME_FIELD, given_name_collides
 from app.services.turn_authority_resolvers import AuthorityResolutionError, NpcIntroductionResolver
@@ -89,6 +90,22 @@ class TurnOutcomeMaterializer:
         authority: TurnAuthority,
         *,
         source_turn_id: UUID,
+    ) -> MaterializedTurnOutcome:
+        delta = await self._apply(authority, source_turn_id=source_turn_id)
+        # All physical effects (including deferred transfers) now share one final snapshot.
+        states = await load_item_states(self._session, authority.campaign_id)
+        here = authority.place_frame.get("location_id")
+        authority.item_states = states
+        authority.item_states_loaded = True
+        authority.unavailable_item_names = [
+            state.name for state in states
+            if (state.owner_id is not None and state.owner_id != authority.player_character_id)
+            or (state.owner_id is None and str(state.location_id) != here)
+        ]
+        return delta
+
+    async def _apply(
+        self, authority: TurnAuthority, *, source_turn_id: UUID,
     ) -> MaterializedTurnOutcome:
         reveal_requested = bool(authority.addressed_response and authority.addressed_response.revealed_name)
         if not (
