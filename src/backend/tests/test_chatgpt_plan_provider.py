@@ -374,3 +374,19 @@ async def test_model_requests_reuse_one_keep_alive_client(monkeypatch):
         )
     assert len(_ResponsesClient.requests) == 3
     assert len(constructed) == 1
+
+
+@pytest.mark.asyncio
+async def test_rejected_structured_responses_keep_usage_for_all_attempts(monkeypatch):
+    from app.services.llm_usage_tracker import _aggregate_usage
+
+    monkeypatch.setattr(_ResponsesClient, "response_text", '{"bad": true}')
+    monkeypatch.setattr(llm_provider_module.httpx, "AsyncClient", _ResponsesClient)
+    provider = LLMProvider()
+    with pytest.raises(llm_provider_module.LLMProviderError):
+        await provider.generate_json(
+            [ChatMessage(role="system", content="JSON")], _chatgpt_config(), "oauth-token",
+            response_model=_StructuredPayload,
+        )
+    usage, attempts = _aggregate_usage(provider.last_telemetry)
+    assert (attempts, usage["input_tokens"], usage["output_tokens"]) == (3, 36, 12)

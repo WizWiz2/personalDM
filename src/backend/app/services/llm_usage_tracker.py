@@ -276,6 +276,8 @@ async def record_provider_telemetry(telemetry: dict[str, Any] | None) -> None:
         priced_samples: list[float] = []
         pricing_bases: set[str] = set()
         for sample in _usage_samples(telemetry):
+            if not sample:
+                continue
             parts = _usage_parts(sample)
             sample_cost, sample_basis = estimate_openai_text_cost_usd(
                 model_name=model_name,
@@ -288,9 +290,9 @@ async def record_provider_telemetry(telemetry: dict[str, Any] | None) -> None:
                 priced_samples.append(sample_cost)
             if sample_basis:
                 pricing_bases.add(sample_basis)
-        if priced_samples:
+        if len(priced_samples) == request_count:
             estimated_cost_usd = round(sum(priced_samples), 8)
-        if pricing_bases:
+        if estimated_cost_usd is not None and pricing_bases:
             pricing_basis = ",".join(sorted(pricing_bases))
 
     event = {

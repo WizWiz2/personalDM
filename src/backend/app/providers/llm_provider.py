@@ -682,6 +682,7 @@ class LLMProvider:
                 if text_format:
                     payload["text"] = {"format": text_format}
                 attempt_started = time.monotonic()
+                usage = None
                 try:
                     raw_text, usage, frames = await self._collect_chatgpt_response(
                         client, url, headers, payload
@@ -733,6 +734,7 @@ class LLMProvider:
                     attempts.append(
                         {
                             "attempt": attempt,
+                            **({"usage": usage} if usage else {}),
                             "status": "error",
                             "error": str(exc),
                             "duration_ms": round((time.monotonic() - attempt_started) * 1000),

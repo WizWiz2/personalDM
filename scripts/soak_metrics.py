@@ -4,8 +4,58 @@ from __future__ import annotations
 import argparse
 import json
 import sqlite3
-from collections import Counter
+from collections import Counter, defaultdict
+from math import ceil
+from statistics import median
 from pathlib import Path
+
+
+def _cost(events):
+    values = [event["estimated_cost_usd"] for event in events]
+    return sum(values) if values and None not in values else None
+
+
+def _performance(turns, usage, jobs):
+    paths, initial_paths = Counter(), Counter()
+    phases = defaultdict(list)
+    for turn in turns:
+        try:
+            snapshot = json.loads(turn["context_snapshot"] or "{}")
+        except (ValueError, TypeError):
+            snapshot = {}
+        snapshot = snapshot if isinstance(snapshot, dict) else {}
+        planner = snapshot.get("turn_planner") or {}
+        audit = planner.get("telemetry") or {}
+        owner = audit.get("outcome_owner") or "unknown"
+        paths[owner] += 1
+        initial_paths[audit.get("initial_outcome_owner") or owner] += 1
+        for phase, ms in (snapshot.get("stage_timings") or {}).items():
+            if isinstance(ms, (int, float)):
+                phases[phase].append(ms)
+    timings = {
+        phase: {"n": len(values), "p50": median(values),
+                "p95": sorted(values)[ceil(.95 * len(values)) - 1]}
+        for phase, values in phases.items()
+    }
+    by_role, by_job = defaultdict(list), defaultdict(Counter)
+    for event in usage:
+        by_role[event["model_role"] or "unknown"].append(event)
+    for job in jobs:
+        by_job[job["job_type"]][job["status"]] += 1
+    roles = {}
+    for role, calls in by_role.items():
+        requests = sum(call["request_count"] for call in calls)
+        roles[role] = {
+            "requests": requests, "retries": requests - len(calls),
+            "statuses": dict(Counter(call["status"] for call in calls)),
+            "estimated_usd": _cost(calls),
+            "unpriced_events": sum(call["estimated_cost_usd"] is None for call in calls),
+            **{key: sum(call[key] for call in calls) for key in ("input_tokens", "output_tokens")},
+            "recorded_duration_ms": sum(call["duration_ms"] or 0 for call in calls),
+            "missing_durations": sum(call["duration_ms"] is None for call in calls),
+        }
+    return {"outcome_paths": dict(paths), "initial_paths": dict(initial_paths),
+            "timings": timings, "roles": roles, "jobs": dict(by_job)}
 
 
 def metrics(path: Path, campaign_id: str | None = None) -> dict:
@@ -20,9 +70,10 @@ def metrics(path: Path, campaign_id: str | None = None) -> dict:
         def rows(sql):
             return [dict(row) for row in conn.execute(sql, (campaign_id,))]
 
-        turns = rows("SELECT id,content,created_at FROM turns WHERE campaign_id=? AND role='assistant' "
+        turns = rows("SELECT id,content,context_snapshot,created_at FROM turns WHERE campaign_id=? AND role='assistant' "
                      "AND status='active' ORDER BY created_at,id")
         runs = rows("SELECT id,status,error,created_at FROM generation_runs WHERE campaign_id=? ORDER BY created_at,id")
+        jobs = rows("SELECT job_type,status FROM post_turn_jobs WHERE campaign_id=?")
         usage = rows("SELECT * FROM llm_usage_events WHERE campaign_id=? ORDER BY created_at,id")
         facts = rows("SELECT f.*,p.subject_entity_id FROM facts f LEFT JOIN fact_memory_profiles p ON p.fact_id=f.id "
                      "WHERE f.campaign_id=? AND f.is_current=1")
@@ -39,16 +90,20 @@ def metrics(path: Path, campaign_id: str | None = None) -> dict:
             group_runs = [run for run in runs if begin < run["created_at"] <= end]
             # Include calls finishing after the assistant timestamp through run identity.
             ids = {run["id"] for run in group_runs}
-            events = [event for event in usage if event["generation_run_id"] in ids]
+            assistants = {turn["id"] for turn in group}
+            events = [event for event in usage if event["generation_run_id"] in ids
+                      or (not event["generation_run_id"] and event["assistant_turn_id"] in assistants)]
+            cost = _cost(events)
             blocks.append({"gm_from": start + 1, "gm_to": start + len(group), "runs": len(group_runs),
                 "input_per_run": round(sum(event["input_tokens"] or 0 for event in events) / max(1,len(group_runs))),
-                "usd_per_run": round(sum(event["estimated_cost_usd"] or 0 for event in events) / max(1,len(group_runs)),6),
+                "usd_per_run": round(cost / len(group_runs), 8) if cost is not None and group_runs else None,
                 "avg_gm_chars": round(sum(len(turn["content"]) for turn in group) / len(group))})
         return {"database": str(path), "campaign_id": campaign_id, "gm": len(turns),
             "runs": dict(Counter(run["status"] for run in runs)),
             "input_tokens": sum(event["input_tokens"] or 0 for event in usage),
             "output_tokens": sum(event["output_tokens"] or 0 for event in usage),
-            "estimated_usd": round(sum(event["estimated_cost_usd"] or 0 for event in usage),6),
+            "estimated_usd": _cost(usage),
+            **_performance(turns, usage, jobs),
             "current_facts": len(facts), "unbound_current_facts": sum(not fact["subject_entity_id"] for fact in facts),
             "physical_position_facts": sum(fact["predicate"] in {"holder","location"} for fact in facts),
             "beliefs": len(beliefs), "current_beliefs": sum(bool(belief["is_current"]) for belief in beliefs),
