@@ -291,11 +291,6 @@ class TurnAuthorityService:
             if owner_id != str(campaign.player_character_id or "")
             and (owner_id is not None or item_location_id != current_location_id)
         ]
-        # Thread reviews, openings and established facts stand only on a sequence that actually executed.
-        thread_changes_hold = bool(plan) and not any(
-            step.get("status") in {"blocked", "skipped"}
-            for step in (executed_sequence or {}).get("steps", [])
-        )
         authority = TurnAuthority(
             place_frame=await self._place_frame(campaign_id, current_location_id),
             campaign_id=campaign_id,
@@ -387,12 +382,14 @@ class TurnAuthorityService:
                 else None
             ),
             action_sequence=executed_sequence,
-            world_thread_closures=list(plan.world_thread_closures) if thread_changes_hold else [],
-            opened_threads=list(plan.opened_threads) if thread_changes_hold else [],
-            established_facts=list(plan.established_facts) if thread_changes_hold else [],
-            relationship_changes=list(plan.relationship_changes) if thread_changes_hold else [],
-            newcomer_item_handoffs=list(plan.newcomer_item_handoffs) if plan else [],
+            world_thread_closures=list(plan.world_thread_closures) if plan else [],
+            opened_threads=list(plan.opened_threads) if plan else [],
+            established_facts=list(plan.established_facts) if plan else [],
+            relationship_changes=list(plan.relationship_changes) if plan else [],
+            newcomer_item_handoffs=[h for h in plan.newcomer_item_handoffs if prerequisite_completed(h)] if plan else [],
         )
+
+        authority.retain_executed_effects()
 
         # The beat grant is the single source of NPC response: the /talk listener, else, when the
         # plan marks the player's line as addressed, the addressee the binding step resolved, else

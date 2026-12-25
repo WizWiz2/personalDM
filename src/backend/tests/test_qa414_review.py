@@ -12,9 +12,13 @@ from app.db.repositories.turn_repo import TurnRepository
 from app.db.tables import Item
 from app.models.turn import TurnCreate
 from app.models.turn_authority import (
+    OpenedThread,
+    RelationshipChange,
     TurnAuthority,
 )
 from app.services.action_sequence_executor import ActionSequenceExecutor
+from app.services.turn_authority_planner import CoordinatedTurnPlan
+from app.services.turn_authority_service import TurnAuthorityService
 from app.services.turn_outcome_materializer import TurnOutcomeMaterializer
 from app.services.turn_planner import ActionSequencePlan, ActionStepPlan
 from tests.test_qa219_regressions import _world
@@ -56,6 +60,65 @@ async def test_cast_id_survives_compilation(db_session):
         cid, contract, decision, player_input=contract.summary
     )
     assert plan.npc_introductions[0].existing_entity_id == npc
+
+
+@pytest.mark.parametrize(("requires", "expected"), [([0], 1), ([1], 0), ([0,1], 0), (None, 0)])
+async def test_independent_debt_survives_later_failed_take(db_session, requires, expected):
+    cid, room, _, hero, npc, letter, scene = await _world(db_session)
+    text = "Покупаю у Алисы чернила в долг до полудня. Затем пытаюсь взять чужое письмо."
+    user = await TurnRepository(db_session).create(
+        cid, TurnCreate(role="user", content=text, scene_id=scene)
+    )
+    sequence = ActionSequencePlan(
+        steps=[
+            ActionStepPlan(
+                source_action_index=0,
+                action_type="interaction",
+                intent="Купить в долг.",
+                resolution="auto_success",
+                observable_outcome="Алиса разрешает заплатить завтра.",
+            ),
+            ActionStepPlan(
+                source_action_index=1,
+                action_type="inventory",
+                item_id=letter,
+                inventory_operation="take",
+                intent="Взять чужое письмо.",
+                observable_outcome="Вера берёт письмо.",
+                resolution="auto_success",
+            ),
+        ]
+    )
+    plan = CoordinatedTurnPlan(
+        player_intent=text,
+        resolution="sequence",
+        action_sequence=sequence,
+        relationship_changes=[
+            RelationshipChange(
+                op="new",
+                subject_id=hero,
+                object_id=npc,
+                relation_type="долг",
+                description="Вера должна Алисе монету до полудня.", requires=requires,
+            )
+        ],
+        opened_threads=[
+            OpenedThread(summary="Заплатить Алисе до полудня.", requires=requires, related_entity_ids=[hero, npc])
+        ],
+    )
+    execution = await ActionSequenceExecutor(db_session).execute(cid, scene, user.id, sequence)
+    assert [step.status for step in execution.steps] == ["completed", "blocked"]
+    plan.scene_transition.execution_report = execution.model_dump(mode="json")
+    auth = await TurnAuthorityService(db_session).build(
+        campaign_id=cid,
+        trigger_turn_id=user.id,
+        player_input=text,
+        source_scene_id=scene,
+        target_scene_id=scene,
+        plan=plan,
+        acting_character_id=None,
+    )
+    assert (len(auth.relationship_changes), len(auth.opened_threads)) == (expected, expected)
 
 
 async def test_local_recipient_and_lender_are_distinct_even_when_labels_change(db_session):

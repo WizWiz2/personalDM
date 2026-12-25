@@ -39,6 +39,7 @@ from app.models.player_intent import (
 )
 from app.models.turn import ChatMessage
 from app.models.turn_authority import (
+    ActionEffect,
     FactClaim,
     FactSlotDefinition,
     LocalNpcRef,
@@ -77,7 +78,9 @@ with concise Russian strings. No dice, checks, protagonist emotions, extra acts 
 action_outcomes is required: exactly one result per frozen index, [] when actions=[]. Never add,
 merge, reorder or reinterpret acts. auto_success executes now and needs a concrete observable_outcome;
 safe_mundane only with auto_success; requires_choice only while the player must still choose.
-Resolve independent requested results separately. Lack of an observer may limit a report
+For each fact, relationship, opening or thread review, requires lists exactly the frozen action
+indices needed for that change, [] only if independent. A payment and its debt closure require
+the same transfer. Resolve independent requested results separately. Lack of an observer may limit a report
 about visitors, but cannot prevent an otherwise possible rest or passage of time. A failed
 dependent result does not retroactively cancel earlier successful acts.
 An observable_outcome happens where its actor already is: only a movement act changes places,
@@ -484,12 +487,12 @@ class PlaceIntroductionDraft(BaseModel):
 LOCAL_NPCS = get_args(LocalNpcRef)
 
 
-class OpenedThreadDraft(BaseModel):
+class OpenedThreadDraft(ActionEffect):
     summary: str = Field(min_length=12, max_length=300)
     related: list[str] = Field(default_factory=list, max_length=4)
 
 
-class RelationshipChangeDraft(BaseModel):
+class RelationshipChangeDraft(ActionEffect):
     op: Literal["new", "revise", "end"]
     ref: str | None = None
     subject: str | None = None
@@ -507,7 +510,7 @@ class RelationshipChangeDraft(BaseModel):
         return self
 
 
-class FactClaimDraft(BaseModel):
+class FactClaimDraft(ActionEffect):
     subject: str
     slot: str
     new_slot: FactSlotDefinition | None = None
@@ -595,7 +598,7 @@ def _bound_fact_claims(
             continue
         keys.add(key)
         claims.append(FactClaim(
-            subject_entity_id=UUID(draft.subject), subject_name=subjects[draft.subject],
+            requires=draft.requires, subject_entity_id=UUID(draft.subject), subject_name=subjects[draft.subject],
             semantic_type_id=UUID(slot["semantic_type_id"]) if slot else None,
             new_slot=None if slot else draft.new_slot,
             slot_label=slot["label"] if slot else draft.new_slot.label,
@@ -623,7 +626,7 @@ def _bound_relationship_changes(
             bound = {side: None if value in pending else UUID(value)
                      for side, value in (("subject_id", draft.subject), ("object_id", draft.object))}
             changes.append(RelationshipChange(
-                op="new", **bound, newcomer_ref=next(iter(pending), None),
+                op="new", requires=draft.requires, **bound, newcomer_ref=next(iter(pending), None),
                 relation_type=_compact(draft.relation_type), description=_compact(draft.description)))
             continue
         row = relations.get(draft.ref)
@@ -631,7 +634,7 @@ def _bound_relationship_changes(
             continue
         touched.add(draft.ref)
         changes.append(RelationshipChange(
-            op=draft.op, relationship_id=UUID(row["id"]), subject_id=UUID(row["subject_id"]),
+            op=draft.op, requires=draft.requires, relationship_id=UUID(row["id"]), subject_id=UUID(row["subject_id"]),
             object_id=UUID(row["object_id"]), relation_type=row["relation_type"],
             description=_compact(draft.description) if draft.op == "revise" else row["description"]))
     return changes
@@ -943,11 +946,15 @@ def _outcome_wire_model(
     # A thread's own source line is not offered to it, so an old intention cannot certify itself.
     review_sources = _evidence_sources(review_evidence)
 
+    # Make invalid dependencies unrepresentable. A pure dialogue has no action refs.
+    dependencies = (list[Literal[tuple(range(action_count))]] | None if action_count else type(None),
+                    Field(default=None, max_length=8) if action_count else None)
+
     def review_model(source: str):
         refs = [ref for ref, line in review_sources.items() if _compact(source) not in _compact(line)]
         refs += [f"A{index}" for index in range(action_count)]
         anchor = Literal[tuple(refs)] | None if refs else type(None)
-        return create_model("ThreadReview", status=(Literal["active", "resolved", "superseded", "uncertain"], ...),
+        return create_model("ThreadReview", requires=dependencies, status=(Literal["active", "resolved", "superseded", "uncertain"], ...),
             evidence=(Annotated[anchor, WrapValidator(ignore_unbound_selection)], None))
 
     reviews_model = create_model("WorldThreadReviews", __config__=ConfigDict(extra="forbid"),
@@ -956,7 +963,7 @@ def _outcome_wire_model(
 
     # A thread concerns registered people by cast ID only; without a catalog it concerns nobody.
     opened_model = create_model(
-        "BoundOpenedThread", __base__=OpenedThreadDraft,
+        "BoundOpenedThread", __base__=OpenedThreadDraft, requires=dependencies,
         related=(list[Literal[tuple(known_cast)]] if known_cast else list[str],
                  Field(default_factory=list, max_length=4 if known_cast else 0)),
     )
@@ -964,7 +971,7 @@ def _outcome_wire_model(
     # A fact's subject is a registered cast/place ID and its slot a catalog key; nothing is bound by text.
     fact_subjects = (*(known_cast or {}), *known_places)
     fact_model = create_model(
-        "BoundFactClaim", __base__=FactClaimDraft,
+        "BoundFactClaim", __base__=FactClaimDraft, requires=dependencies,
         subject=(Literal[fact_subjects] if fact_subjects else str, ...),
         slot=(Literal[(*(fact_slots or {}), "new")], ...),
     )
@@ -973,7 +980,7 @@ def _outcome_wire_model(
     # "newcomer" is this turn's single introduction (QA-413 D-4: a loan from the hostess met this turn).
     cast_ids = tuple(known_cast or ()) + (LOCAL_NPCS if allow_introductions else ())
     relation_model = create_model(
-        "BoundRelationshipChange", __base__=RelationshipChangeDraft,
+        "BoundRelationshipChange", __base__=RelationshipChangeDraft, requires=dependencies,
         ref=((Literal[tuple(relations)] if relations else type(None)) | None, None),
         subject=((Literal[cast_ids] if cast_ids else type(None)) | None, None),
         object=((Literal[cast_ids] if cast_ids else type(None)) | None, None),
@@ -1230,6 +1237,14 @@ def _evidence_sources(context: str) -> dict[str, str]:
     return {f"E{index}": line for index, line in enumerate(lines)}
 
 
+def _review_dependencies(review: dict, count: int) -> list[int] | None:
+    # An action selected as evidence is always a prerequisite, even if omitted from requires.
+    indices = {f"A{i}": i for i in range(count)}
+    evidence = indices.get(review.get("evidence"))
+    required = review.get("requires")
+    return required if evidence is None else sorted({*(required or []), evidence})
+
+
 def _review_evidence_text(ref: str | None, draft, sources: dict[str, str]) -> str:
     """Provenance of a selected anchor: its engine-owned line or the approved action result."""
     if not ref:
@@ -1396,7 +1411,7 @@ def normalize_outcome_draft(
                 draft.world_move.model_dump(mode="json") if draft.world_move else None
             ),
             "opened_threads": [
-                {"summary": _compact(thread.summary), "related_entity_ids": list(dict.fromkeys(thread.related))}
+                {"summary": _compact(thread.summary), "requires": thread.requires, "related_entity_ids": list(dict.fromkeys(thread.related))}
                 for thread in draft.opened_threads
             ],
             "resolution": draft.resolution,
@@ -1779,6 +1794,7 @@ class TurnOutcomeResolver:
             if draft.thread_reviews is not None:
                 review_sources = _evidence_sources(authoritative_context + "\n" + player_input)
                 decision.world_thread_closures = [WorldThreadClosure(
+                    requires=_review_dependencies(review, len(contract.actions)),
                     source=threads[key]["source"], actor_id=threads[key].get("actor_id"),
                     thread_id=threads[key].get("te2_thread_id"), status=review["status"], evidence=_review_evidence_text(review["evidence"], draft, review_sources)[:1000],
                 ) for key, review in draft.thread_reviews.model_dump().items()

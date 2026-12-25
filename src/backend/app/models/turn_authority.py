@@ -97,7 +97,12 @@ class PlannedWorldMove(BaseModel):
     due_phase: Literal["dawn", "morning", "day", "evening", "night"] | None = None
 
 
-class WorldThreadClosure(BaseModel):
+class ActionEffect(BaseModel):
+    """Frozen action indices. [] means independent, None preserves conservative legacy behaviour."""
+    requires: list[int] | None = Field(default=None, max_length=8)
+
+
+class WorldThreadClosure(ActionEffect):
     """A resolved/superseded agenda. A TE2 thread is bound by ``thread_id``; legacy sources by text."""
     source: str
     actor_id: UUID | None = None
@@ -106,7 +111,7 @@ class WorldThreadClosure(BaseModel):
     evidence: str = Field(min_length=1, max_length=1000)
 
 
-class OpenedThread(BaseModel):
+class OpenedThread(ActionEffect):
     """A new directorial thread this outcome leaves open. Not a world fact: prose cannot contradict it."""
     summary: str = Field(min_length=12, max_length=300)
     related_entity_ids: list[UUID] = Field(default_factory=list, max_length=4)
@@ -119,7 +124,7 @@ class FactSlotDefinition(BaseModel):
     cardinality: Literal["single", "multi"] = "single"
 
 
-class FactClaim(BaseModel):
+class FactClaim(ActionEffect):
     """A world fact this outcome establishes. Identity is (subject_entity_id, slot ID), never text."""
     subject_entity_id: UUID
     subject_name: str = Field(min_length=1, max_length=255)
@@ -143,7 +148,7 @@ class NewcomerItemHandoff(BaseModel):
     after_action_index: int | None = Field(default=None, ge=0, le=7)
 
 
-class RelationshipChange(BaseModel):
+class RelationshipChange(ActionEffect):
     """A relationship (incl. a debt) this outcome starts, revises or ends; an existing one by row ID."""
     op: Literal["new", "revise", "end"]
     relationship_id: UUID | None = None
@@ -367,6 +372,25 @@ class TurnAuthority(BaseModel):
         if self.addressed_response and self.addressed_response.request_outcome:
             refs["request_outcome"] = self.addressed_response.request_outcome.decision
         return refs
+
+    def retain_executed_effects(self) -> None:
+        """Recheck after deferred inventory steps. One action may produce several receipts."""
+        grouped: dict[int, list[str]] = {}
+        for index, step in enumerate((self.action_sequence or {}).get("steps", [])):
+            source = step.get("source_action_index")
+            if source is None:
+                source = step.get("step_index", index)
+            grouped.setdefault(source, []).append(step.get("status"))
+        completed = {i for i, statuses in grouped.items() if all(s == "completed" for s in statuses)}
+
+        def supported(effect: ActionEffect) -> bool:
+            required = grouped if effect.requires is None else effect.requires
+            return completed.issuperset(required)
+
+        self.world_thread_closures = list(filter(supported, self.world_thread_closures))
+        self.opened_threads = list(filter(supported, self.opened_threads))
+        self.established_facts = list(filter(supported, self.established_facts))
+        self.relationship_changes = list(filter(supported, self.relationship_changes))
 
     def outcome_preview(self) -> list[str]:
         """What the player may know before the prose: executed results and observable consequences."""

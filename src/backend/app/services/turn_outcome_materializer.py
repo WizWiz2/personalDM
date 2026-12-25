@@ -295,6 +295,7 @@ class TurnOutcomeMaterializer:
             for handoff in handoffs
         ])
         authority.action_sequence = execution.model_dump(mode="json")
+        authority.retain_executed_effects()
         authority.newcomer_item_handoffs = [h for h in authority.newcomer_item_handoffs if h not in handoffs]
 
     async def _create(self, authority: TurnAuthority, introduction, source_turn_id: UUID):
