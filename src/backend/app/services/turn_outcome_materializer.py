@@ -154,12 +154,12 @@ class TurnOutcomeMaterializer:
                 if authority.addressed_response:
                     authority.addressed_response.speaker_id = character.id
             known_names.add(key)
-            authority.relationship_changes = [
-                change.bind_newcomer(character.id)
-                if change.newcomer_ref and change.newcomer_ref == introduction.local_ref else change
-                for change in authority.relationship_changes
-            ]
             if introduction.local_ref and not introduction.sent_for:
+                authority.relationship_changes = [
+                    change.bind_newcomer(character.id)
+                    if change.newcomer_ref == introduction.local_ref else change
+                    for change in authority.relationship_changes
+                ]
                 await self._give_to_newcomer(authority, introduction.local_ref, character.id)
 
         item_ids: list[UUID] = []

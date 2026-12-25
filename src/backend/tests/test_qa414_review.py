@@ -478,6 +478,9 @@ async def test_local_recipient_and_lender_are_distinct_even_when_labels_change(d
         action_sequence=seq.model_dump(mode="json"),
         allowed_new_npcs=[
             PlannedNpcIntroduction(
+                canonical_name="Ира", local_ref="npc:1", sent_for=True, reason="Упомянута в письме."
+            ),
+            PlannedNpcIntroduction(
                 canonical_name="Гонец", local_ref="npc:2", reason="Подошёл на зов."
             ),
             PlannedNpcIntroduction(
@@ -496,6 +499,6 @@ async def test_local_recipient_and_lender_are_distinct_even_when_labels_change(d
     outcome = await TurnOutcomeMaterializer(db_session).materialize(
         authority, source_turn_id=user.id
     )
-    courier, hostess = outcome.introduced_character_ids
+    _, courier, hostess = outcome.introduced_character_ids
     assert item.current_owner_id == str(courier)
     assert [change.object_id for change in authority.relationship_changes] == [hostess]
