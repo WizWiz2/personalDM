@@ -287,3 +287,21 @@ async def test_writer_activity_barrier_prevents_any_publish_after_undo_wins(db_s
     ).scalar_one()
     assert event_count == 0
     assert semantic_type_count == 0
+
+
+@pytest.mark.asyncio
+async def test_direct_residual_replay_cannot_rewrite_a_managed_turn(db_session):
+    campaign_id, entity_id, _, assistant_id = await _turn_pair(db_session)
+    assistant = await db_session.get(Turn, assistant_id)
+    assistant.context_snapshot = json.dumps({
+        "turn_authority": {"resolution": "success"}, "interagent_protocol": {"version": 2}
+    })
+    await db_session.commit()
+    writer = SemanticResidualWriterService(
+        db_session, extractor=StubExtractor(_envelope()), classifier=StubObjectiveClassifier(),
+        entity_resolver=StubJointEntityResolver(UUID(entity_id)), semantic_resolver=StubSemanticResolver(),
+    )
+    assert not await writer.write(UUID(assistant_id))
+    assert not (await db_session.scalars(
+        select(TruthEventRecord).where(TruthEventRecord.campaign_id == campaign_id)
+    )).all()

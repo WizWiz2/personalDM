@@ -28,6 +28,7 @@ from app.services.memory_taxonomy import MemoryTaxonomyService
 from app.services.proposal_presence import ProposalPresenceResolver
 from app.services.thesis_curator import ThesisCurator
 from app.services.truth_engine_shadow import SemanticResidualShadowService
+from app.services.truth_engine_turn_context import authority_managed, turn_snapshot
 from app.services.truth_engine_writer import SemanticResidualWriterService
 
 logger = logging.getLogger(__name__)
@@ -108,7 +109,7 @@ class PostTurnProcessor:
             job_types.append("te2_semantic_shadow")
         elif settings.TE2_SEMANTIC_MODE == "writer":
             assistant = await self._turns.get_by_id(assistant_turn_id)
-            if not self._authority_managed(assistant):
+            if not authority_managed(assistant):
                 job_types.append("te2_semantic_writer")
         await self._jobs.enqueue_for_turn(
             campaign_id,
@@ -134,35 +135,12 @@ class PostTurnProcessor:
                     exc,
                 )
 
-    @staticmethod
-    def _snapshot_dict(turn) -> dict:
-        raw = getattr(turn, "context_snapshot", None)
-        if isinstance(raw, dict):
-            return raw
-        if not raw:
-            return {}
-        try:
-            parsed = json.loads(raw)
-        except (json.JSONDecodeError, TypeError):
-            return {}
-        return parsed if isinstance(parsed, dict) else {}
-
-    @classmethod
-    def _authority_managed(cls, assistant) -> bool:
-        snapshot = cls._snapshot_dict(assistant)
-        protocol = snapshot.get("interagent_protocol") or {}
-        return bool(
-            snapshot.get("turn_authority")
-            and isinstance(protocol, dict)
-            and int(protocol.get("version") or 0) >= 1
-        )
-
     async def _typed_record(self, assistant) -> str:
         """What the turn decided, never what the prose says: the only source of durable facts.
 
         The one prose span admitted is the beat owner's typed speech claim (cast ID checked against
         the grant): it becomes that speaker's claim, never objective canon."""
-        authority = self._snapshot_dict(assistant).get("turn_authority") or {}
+        authority = turn_snapshot(assistant).get("turn_authority") or {}
         steps = (authority.get("action_sequence") or {}).get("steps") or []
         # Plain lines, not JSON: prose-era guards read every double quote as direct speech.
         lines = [f"Место: {' / '.join(authority.get('target_location_path') or authority.get('source_location_path') or [])}",
@@ -463,8 +441,8 @@ class PostTurnProcessor:
                 # Anything the prose adds is decoration: not recorded, no ID, not a fact.
                 # acting_character_id is the answering NPC on ordinary turns too; only an explicit
                 # actor turn (/talk) publishes that NPC's own words as the prose itself.
-                managed = self._authority_managed(assistant) and (
-                    self._snapshot_dict(assistant).get("turn_authority") or {}
+                managed = authority_managed(assistant) and (
+                    turn_snapshot(assistant).get("turn_authority") or {}
                 ).get("scene_disposition") != "actor_turn"
                 record = await self._typed_record(assistant) if managed else assistant.content
                 if assistant.parent_turn_id:
@@ -600,7 +578,7 @@ class PostTurnProcessor:
                     from app.services.player_introduction_memory import introduction_knowledge
 
                     proposals.extend(await introduction_knowledge(
-                        self._session, campaign_id, assistant, user_turn, self._snapshot_dict(assistant),
+                        self._session, campaign_id, assistant, user_turn, turn_snapshot(assistant),
                     ))
                     taxonomy = MemoryTaxonomyService(self._session)
                     proposals = await taxonomy.classify_batch(
@@ -713,7 +691,7 @@ class PostTurnProcessor:
                     await SemanticResidualShadowService(self._session).capture(assistant.id)
             elif row.job_type == "te2_semantic_writer":
                 # Jobs enqueued before the typed-only migration may still be pending.
-                if settings.TE2_SEMANTIC_MODE == "writer" and not self._authority_managed(assistant):
+                if settings.TE2_SEMANTIC_MODE == "writer" and not authority_managed(assistant):
                     await SemanticResidualWriterService(self._session).write(assistant.id)
             else:
                 raise ValueError(f"Unknown post-turn job type: {row.job_type}")

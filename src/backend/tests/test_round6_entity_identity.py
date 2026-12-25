@@ -19,7 +19,7 @@ from app.models.turn_authority import PlannedNpcIntroduction
 from app.services.canon_semantics import evidence_supported
 from app.services.entity_identity import identity_key
 from app.services.entity_registrar import EntityRegistrar
-from app.services.post_turn_processor import PostTurnProcessor
+from app.services.truth_engine_turn_context import authority_managed
 from app.services.turn_authority_planner import CoordinatedTurnPlan
 from app.services.turn_authority_service import TurnAuthorityError, TurnAuthorityService
 from app.services.turn_outcome_materializer import TurnOutcomeMaterializer
@@ -184,7 +184,7 @@ def test_turn_read_keeps_internal_authority_snapshot_without_serializing_it():
         ),
     )
 
-    assert PostTurnProcessor._authority_managed(turn) is True
+    assert authority_managed(turn) is True
     assert "context_snapshot" not in turn.model_dump()
 
 

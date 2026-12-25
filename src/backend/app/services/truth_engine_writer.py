@@ -110,7 +110,7 @@ class SemanticResidualWriterService:
 
     async def write(self, assistant_turn_id: UUID) -> bool:
         context = await self._context_reader.load_active(assistant_turn_id)
-        if context is None:
+        if context is None or context.authority_managed:
             return False
         # Actor-scoped turns are epistemic dialogue. Their claims remain in the belief/knowledge path
         # until that domain is migrated explicitly; objective TE2 writer mode must not reinterpret it.

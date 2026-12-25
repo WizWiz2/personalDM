@@ -11,6 +11,29 @@ from app.db.tables import Entity, Event, Turn
 from app.db.truth_engine_table import SemanticType, TruthEventEffect, TruthEventRecord
 
 
+def turn_snapshot(turn) -> dict:
+    raw = getattr(turn, "context_snapshot", None)
+    if isinstance(raw, dict):
+        return raw
+    if not raw:
+        return {}
+    try:
+        parsed = json.loads(raw)
+    except (json.JSONDecodeError, TypeError):
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def authority_managed(assistant) -> bool:
+    snapshot = turn_snapshot(assistant)
+    protocol = snapshot.get("interagent_protocol") or {}
+    return bool(
+        snapshot.get("turn_authority")
+        and isinstance(protocol, dict)
+        and int(protocol.get("version") or 0) >= 1
+    )
+
+
 @dataclass(frozen=True)
 class SemanticTurnContext:
     campaign_id: UUID
@@ -21,6 +44,7 @@ class SemanticTurnContext:
     user_content: str
     assistant_content: str
     structured_receipts: tuple[dict, ...]
+    authority_managed: bool = False
 
 
 class SemanticTurnContextReader:
@@ -58,6 +82,7 @@ class SemanticTurnContextReader:
             ),
             user_content=user_turn.content,
             assistant_content=assistant.content,
+            authority_managed=authority_managed(assistant),
             structured_receipts=tuple(await self.structured_receipts(user_turn_id)),
         )
 
