@@ -285,26 +285,13 @@ class TurnAuthority(BaseModel):
         if not isinstance(steps, list) or not steps:
             return self
 
-        executed: list[str] = []
-        blocked = False
-        for step in steps:
-            if not isinstance(step, dict):
-                continue
-            status = step.get("status")
-            if status == "completed":
-                outcome = " ".join(str(step.get("observable_outcome") or "").split())
-                if outcome and outcome not in executed:
-                    executed.append(outcome)
-            elif status == "blocked":
-                blocked = True
-                message = self._public_blocked_outcome(step)
-                if message not in executed:
-                    executed.append(message)
-                break
-
+        # A custody failure can skip only dependent receipts. Use the same
+        # executed subset as the preview and validator, even after a refusal.
+        receipts = self.executed_steps()
+        executed = list(dict.fromkeys(step["outcome"] for step in receipts if step["outcome"]))
         self.observable_consequences = executed
 
-        if blocked:
+        if any(step["status"] == "blocked" for step in receipts):
             self.character_beats = []
             self.allow_new_complication = False
             self.complication_source = None
