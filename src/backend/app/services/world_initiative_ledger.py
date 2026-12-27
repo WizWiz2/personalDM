@@ -89,7 +89,10 @@ class WorldInitiativeLedger:
         )
         if existing:
             return UUID(existing)
-        if move.kind == "deadline" and await WorldMomentumService(
+        if move.kind == "deadline" and move.deadline_id:
+            if await self._session.get(Event, str(move.deadline_id)):
+                return None
+        elif move.kind == "deadline" and await WorldMomentumService(
             self._session
         ).deadline_already_triggered(authority.campaign_id, move.source):
             return None  # A published deadline is one-shot until undone.
@@ -123,5 +126,6 @@ class WorldInitiativeLedger:
                 importance="normal",
             ),
             source_turns=[assistant_turn_id],
+            event_id=move.deadline_id if move.kind == "deadline" else None,
         )
         return created.id

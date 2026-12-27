@@ -15,6 +15,7 @@ class EventRepository(BaseRepository):
         campaign_id: UUID,
         data: EventCreate,
         source_turns: list[UUID] | None = None,
+        *, event_id: UUID | None = None,
     ) -> EventRead:
         effective_sources = source_turns if source_turns is not None else data.source_turns
         db_event = Event(
@@ -26,6 +27,8 @@ class EventRepository(BaseRepository):
             importance=data.importance,
             source_turns=json.dumps([str(turn_id) for turn_id in effective_sources]),
         )
+        if event_id is not None:
+            db_event.id = str(event_id)
         self._session.add(db_event)
         await self._session.flush()
 

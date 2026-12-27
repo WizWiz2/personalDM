@@ -122,12 +122,21 @@ class TurnAuthorityService:
         if plan and plan.world_move and effective_scene_id:
             candidate = plan.world_move
             momentum = WorldMomentumService(self._session)
-            authorized = await momentum.threads(campaign_id, effective_scene_id)
-            matches = [
-                source for source in authorized
-                if source["source"].casefold().strip() == candidate.source.casefold().strip()
-                and str(source["actor_id"] or "") == str(candidate.actor_id or "")
-            ]
+            if candidate.deadline_id:
+                matches = [
+                    d for d in await momentum.scheduled_deadlines(campaign_id)
+                    if d["deadline_id"] == str(candidate.deadline_id)
+                    and candidate.kind == "deadline" and not candidate.actor_id
+                    and candidate.source == d["source"] and candidate.outcome == d["outcome"]
+                    and candidate.due_phase == d["due_phase"]
+                ]
+            else:
+                matches = [
+                    source for source in await momentum.threads(campaign_id, effective_scene_id)
+                    if not source.get("deadline_id")
+                    and source["source"].casefold().strip() == candidate.source.casefold().strip()
+                    and str(source["actor_id"] or "") == str(candidate.actor_id or "")
+                ]
             # Only an NPC kind acts through the thread's actor; other kinds move nobody.
             actor_ok = (
                 candidate.actor_id is not None
@@ -157,7 +166,7 @@ class TurnAuthorityService:
                 await momentum.deadline_already_triggered(
                     campaign_id, candidate.source,
                 )
-                if matches and candidate.kind == "deadline" and clock_ok
+                if matches and candidate.kind == "deadline" and not candidate.deadline_id and clock_ok
                 else False
             )
             if (

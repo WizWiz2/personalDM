@@ -58,6 +58,13 @@ def apply_due_deadline(
     the consequence. Never erase another successful user outcome to make room.
     """
     due = momentum.get("automatic_deadline")
+    phase = next((a.time_after for a in reversed(contract.actions) if a.time_after),
+                 contract.time_advance)
+    if phase and "scheduled_deadlines" in momentum:
+        # Propose a consequence for the requested phase. Authority still requires
+        # the executor's actual clock, including a refusal to advance.
+        due = next((d for d in momentum["scheduled_deadlines"]
+                    if d["due_phase"] == phase), None)
     if not isinstance(due, dict) or contract.pending_player_choice:
         return decision
     if decision.resolution in {"failure", "uncertain"}:

@@ -7,7 +7,7 @@ the selected event before narration and the world initiative ledger publishes it
 from __future__ import annotations
 
 import json
-from uuid import UUID
+from uuid import UUID, uuid5
 
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -33,19 +33,34 @@ class WorldMomentumService:
     def __init__(self, session: AsyncSession):
         self._session = session
 
-    async def _scheduled_deadlines(self, campaign_id: UUID) -> list[SessionZeroDeadline]:
+    async def scheduled_deadlines(self, campaign_id: UUID) -> list[dict]:
         setups = CampaignSetupRepository(self._session)
         setup = await setups.get(campaign_id)
         custom = setups.decode_dict(setup.custom_fields) if setup else {}
+        schedule = (custom.get("scheduled_deadlines") or [])[:4]
+        if not schedule:
+            return []
+        # Session Zero is frozen at campaign start. Use the original slot even
+        # when another entry is invalid. The one-shot ledger receipt shares its ID.
+        keys = [str(uuid5(campaign_id, f"session-zero:deadline:{i}")) for i in range(len(schedule))]
+        fired = dict((await self._session.execute(
+            select(Event.id, Event.description).where(Event.campaign_id == str(campaign_id),
+                                                       Event.event_type == "world_initiative:deadline")
+        )).all())
+        legacy = [text for key, text in fired.items() if key not in keys]
         result = []
-        for raw in (custom.get("scheduled_deadlines") or [])[:4]:
+        for key, raw in zip(keys, schedule):
             try:
-                result.append(SessionZeroDeadline.model_validate(raw))
+                deadline = SessionZeroDeadline.model_validate(raw)
             except (ValueError, TypeError):
                 continue
+            if key in fired or any(text.startswith(deadline.source + "\n") for text in legacy):
+                continue
+            result.append({"kind": "deadline", "deadline_id": key, "source": deadline.source,
+                           "outcome": deadline.consequence, "due_phase": deadline.due_phase})
         return result
 
-    async def threads(self, campaign_id: UUID, scene_id: UUID | None) -> list[dict]:
+    async def threads(self, campaign_id: UUID, scene_id: UUID | None, *, schedule=None) -> list[dict]:
         if scene_id is None:
             return []
         campaign = await self._session.get(Campaign, str(campaign_id))
@@ -63,16 +78,17 @@ class WorldMomentumService:
             })
         # Deadlines outrank optional actor threads and stale scene notes, and
         # a completed deadline must never be fed back as an active pressure.
-        for deadline in await self._scheduled_deadlines(campaign_id):
-            if await self.deadline_already_triggered(campaign_id, deadline.source):
-                continue
+        if schedule is None:
+            schedule = await self.scheduled_deadlines(campaign_id)
+        for deadline in schedule:
             items.append({
-                "source": deadline.source,
+                "deadline_id": deadline["deadline_id"],
+                "source": deadline["source"],
                 "actor_id": None,
                 "actor_name": None,
                 "actor_location_id": None,
                 "offscreen": False,
-                "due_phase": deadline.due_phase,
+                "due_phase": deadline["due_phase"],
             })
 
         # TE2 threads: identity is the id, and their status already says they are open. A thread
@@ -180,11 +196,11 @@ class WorldMomentumService:
                 continue
             for record in json.loads(raw):
                 closed.add((record["source"].casefold().strip(), record.get("actor_id")))
-        items = [item for item in items if item.get("te2_thread_id")
+        items = [item for item in items if item.get("te2_thread_id") or item.get("deadline_id")
                  or (item["source"].casefold().strip(), item["actor_id"]) not in closed]
         # Deduplicate identical legacy source+actor references without reordering.
         sources = list({
-            item.get("te2_thread_id") or (item["source"].casefold(), item["actor_id"]): item
+            item.get("te2_thread_id") or item.get("deadline_id") or (item["source"].casefold(), item["actor_id"]): item
             for item in items if item["source"].strip()
         }.values())[:self.MAX_THREAD_SOURCES]
         routes: dict[str, list[dict]] = {}
@@ -208,7 +224,8 @@ class WorldMomentumService:
     ) -> dict:
         """``patience``: the master's quiet published turns before the world must act."""
         patience = patience or self.QUIET_TURNS_THRESHOLD
-        threads = await self.threads(campaign_id, scene_id)
+        schedule = await self.scheduled_deadlines(campaign_id) if scene_id else []
+        threads = await self.threads(campaign_id, scene_id, schedule=schedule)
         if not threads:
             return {"sources": [], "pressure_due": False, "quiet_turns": 0,
                     "world_time_label": None, "automatic_deadline": None}
@@ -237,21 +254,7 @@ class WorldMomentumService:
         phase = SceneStateService.normalize_day_part(
             runtime.world_time_label if runtime else None
         )
-        due = None
-        for deadline in await self._scheduled_deadlines(campaign_id):
-            if (
-                deadline.due_phase == phase
-                and not await self.deadline_already_triggered(
-                    campaign_id, deadline.source,
-                )
-            ):
-                due = {
-                    "kind": "deadline",
-                    "source": deadline.source,
-                    "outcome": deadline.consequence,
-                    "due_phase": deadline.due_phase,
-                }
-                break
+        due = next((item for item in schedule if item["due_phase"] == phase), None)
         return {
             "sources": threads,
             "pressure_due": quiet_turns >= patience,
@@ -259,6 +262,7 @@ class WorldMomentumService:
             "last_world_move_kind": last_kind.removeprefix("world_initiative:") if last_kind else None,
             "world_time_label": phase,
             "automatic_deadline": due,
+            "scheduled_deadlines": schedule,
         }
 
     async def deadline_already_triggered(

@@ -93,6 +93,7 @@ class PlannedWorldMove(BaseModel):
     # NPC autonomous action must be grounded in one persisted CharacterGoal.
     actor_id: UUID | None = None
     destination_location_id: UUID | None = None  # NPC movement: exactly one known graph hop
+    deadline_id: UUID | None = None
     # Explicit clock phase for a scheduled deadline. Non-deadline beats leave it null.
     due_phase: Literal["dawn", "morning", "day", "evening", "night"] | None = None
 
@@ -289,6 +290,8 @@ class TurnAuthority(BaseModel):
         # executed subset as the preview and validator, even after a refusal.
         receipts = self.executed_steps()
         executed = list(dict.fromkeys(step["outcome"] for step in receipts if step["outcome"]))
+        if self.world_move and self.world_move.kind == "deadline" and self.world_move.outcome not in executed:
+            executed.append(self.world_move.outcome)
         self.observable_consequences = executed
 
         if any(step["status"] == "blocked" for step in receipts):
