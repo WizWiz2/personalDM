@@ -362,6 +362,17 @@ def stated_act_wire(wire, acts: tuple[str, ...]):
                         actions=(actions, Field(min_length=len(acts), max_length=8)))
 
 
+def _place_ids(references):
+    """Short choices live for one request. Only the underlying IDs leave the decoder."""
+    return {f"L{i}": key for i, key in enumerate(references or ())}
+
+
+def _place_choice(choices):
+    return Annotated[Literal[tuple(choices.values())], BeforeValidator(
+        lambda value: choices.get(str(value), value), json_schema_input_type=Literal[tuple(choices)],
+    )]
+
+
 @measured_local("schema.intent")
 def _intent_wire_model(context_messages: list[ChatMessage], references: dict[str, str] | None = None,
                        visited: tuple[str, ...] = ()):
@@ -392,9 +403,13 @@ def _intent_wire_model(context_messages: list[ChatMessage], references: dict[str
     # Legacy/unit contexts may omit catalogs. Production always publishes these sections.
     if catalog is None and not owned and not objects and not people and not references:
         return _IntentWire
-    refs = tuple(references or ())
-    movement = create_model("ReferencedMovement", __base__=_MovementWire, place=(
-        Literal[refs + tuple(f"new_in:{key}" for key in refs) + ("new", "unresolved")], ...))
+    refs = _place_ids(references)
+    destinations = {
+        **refs, **{f"new_in:{ref}": f"new_in:{key}" for ref, key in refs.items()},
+        "new": "new", "unresolved": "unresolved",
+    }
+    movement = create_model("ReferencedMovement", __base__=_MovementWire,
+                            place=(_place_choice(destinations), ...))
     items = item_choice(owned | objects) if owned or objects else None
     speech, local = _SpeechWire, _LocalActionWire
     if items or catalog is not None:
@@ -405,7 +420,7 @@ def _intent_wire_model(context_messages: list[ChatMessage], references: dict[str
     timed = _TimeWire
     if refs:
         # A premise of a local act is not a travel destination.
-        premise = (Literal[refs] | None, Field(default=None, description=(
+        premise = (_place_choice(refs) | None, Field(default=None, description=(
             "Known place ID where this act explicitly assumes the hero already is. "
             "Null for an unspecified position, a place only mentioned, or a distant target.")))
         local = create_model("LocatedLocalAction", __base__=local, required_location_id=premise)
@@ -415,7 +430,7 @@ def _intent_wire_model(context_messages: list[ChatMessage], references: dict[str
         # Going back is a choice among places that already had a scene, never a new twin (replay15 r10).
         variants[:1] = [
             create_model("ReturnMovement", __base__=movement, returns_to_earlier_scene=(Literal[True], ...),
-                         place=(Literal[visited], ...)),
+                         place=(_place_choice({ref: key for ref, key in refs.items() if key in visited}), ...)),
             create_model("OnwardMovement", __base__=movement, returns_to_earlier_scene=(Literal[False], ...)),
         ]
     if items:
@@ -854,7 +869,8 @@ class PlayerIntentInterpreter:
                 if place.get("scene_opening") and not place.get("current") and key in references))
             if references:
                 user += "\n\n[LOCATION REFERENCES]\n" + json.dumps(
-                    location_catalog or references, ensure_ascii=False)
+                    {ref: (location_catalog or {}).get(key, references[key])
+                     for ref, key in _place_ids(references).items()}, ensure_ascii=False)
 
             with local_span("intent.stated_acts"):
                 acts = self._linguistic_analyzer.stated_acts(player_input)

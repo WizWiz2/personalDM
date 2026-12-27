@@ -134,3 +134,32 @@ def test_departure_exit_label_cannot_rebind_a_later_leg():
     assert contract.actions[0].destination_location_id == pier
     assert contract.actions[1].destination_location_id is None
     assert contract.actions[1].destination_location == "Пристань"
+
+
+def test_short_places_bind_known_return_parent_and_local_site_only_in_this_catalog():
+    from app.services.provider_request_timing import validate_structured
+
+    pier, hall = str(uuid4()), str(uuid4())
+    refs = {pier: "Зал", hall: "Зал"}
+    wire = _intent_wire_model([], refs, (hall,))
+    movement = {**_travel("L1"), "returns_to_earlier_scene": True}
+    payload = {
+        "summary": "Возвращаюсь в зал.",
+        "actions": [
+            movement,
+            _step("rest", required_location_id="L1"),
+            {**_travel("new_in:L0"), "returns_to_earlier_scene": False},
+        ],
+    }
+    resolved = validate_structured(wire, payload)
+    contract = normalize_intent_draft(
+        PlayerIntentContractDraft.model_validate(resolved), payload["summary"]
+    )
+    assert str(contract.actions[0].destination_location_id) == hall
+    assert str(contract.actions[1].required_location_id) == hall
+    assert str(contract.actions[2].destination_parent_location_id) == pier
+    for wrong in ("L0", "L2", "new_in:L1"):
+        with pytest.raises(ValidationError):
+            validate_structured(wire, {**payload, "actions": [{**movement, "place": wrong}]})
+    other = _intent_wire_model([], {hall: "Зал", pier: "Зал"}, (pier,))
+    assert validate_structured(other, payload)["actions"][0]["place"] == pier
