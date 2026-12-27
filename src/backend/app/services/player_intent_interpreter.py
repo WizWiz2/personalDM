@@ -788,6 +788,7 @@ class PlayerIntentInterpreter:
         location_references: dict[str, str] | None = None,
         location_catalog: dict[str, dict] | None = None,
         dialogue_master: str = "",
+        dialogue_focus: str | None = None,
     ) -> PlayerIntentContract:
         self.dialogue_beat = None
         self.mundane_result = None
@@ -813,14 +814,24 @@ class PlayerIntentInterpreter:
             wire = create_model("PlayerIntentContractDraft", __base__=wire,
                                 mundane_result=(MundaneResultDraft | None, None))
             dialogue_prompt = ""
-            if dialogue_master:
-                controlled_id = _controlled_id(context_messages)
-                people = action_reference_catalog(
-                    [message for message in context_messages if message.role == "system"],
-                    "Physically present characters:",
-                )
-                speakers = tuple(person for person in people if person != controlled_id)
-                if controlled_id in people and speakers:
+            controlled_id = _controlled_id(context_messages)
+            people = action_reference_catalog(
+                [message for message in context_messages if message.role == "system"],
+                "Physically present characters:",
+            )
+            speakers = tuple(person for person in people if person != controlled_id)
+            if controlled_id in people and speakers:
+                targets = speakers
+                if dialogue_focus in speakers:
+                    targets += ("continue",)
+                    user += f"\n[Previous contact ID for continue] {dialogue_focus}"
+                wire = create_model("PlayerIntentContractDraft", __base__=wire, dialogue_target=(
+                    Literal[targets] | None, Field(default=None, description=(
+                        "Select the present addressee by ID, including name questions. "
+                        "Use continue only for the same contact, null for unknown or ambiguous."
+                    )),
+                ))
+                if dialogue_master:
                     beat = create_model("DialogueBeat", __base__=DialogueBeatDraft,
                                         speaker_id=(Literal[speakers], ...))
                     wire = create_model("PlayerIntentContractDraft", __base__=wire,
@@ -856,18 +867,28 @@ class PlayerIntentInterpreter:
                 {"phase": "intent_generation", "telemetry": dict(self._provider.last_telemetry)}
             )
             draft = PlayerIntentContractDraft.model_validate(data)
-            if draft.npc_request_addressee_id is not None:
-                people = action_reference_catalog(context_messages, "Physically present characters:")
-                request_id = str(draft.npc_request_addressee_id)
-                if request_id != _controlled_id(context_messages) and request_id in people:
-                    draft.addressed_character_name = people[request_id]
-                else:
-                    draft.npc_request_addressee_id = None
-            self._apply_ownership(draft, player_input, _controlled_id(context_messages))
-            self._check_places(draft, references, location_catalog)
-            contract = normalize_intent_draft(draft, player_input)
             if dialogue_prompt and data.get("dialogue_beat") is not None:
                 self.dialogue_beat = DialogueBeatDraft.model_validate(data["dialogue_beat"])
+            target = data.get("dialogue_target")
+            if target == "continue":
+                target = dialogue_focus
+            if draft.npc_request_addressee_id is not None:
+                request_id = str(draft.npc_request_addressee_id)
+                if request_id not in speakers:
+                    draft.npc_request_addressee_id = None
+                elif target in speakers:
+                    draft.npc_request_addressee_id = UUID(target)
+                else:
+                    target = request_id
+            if not target and not draft.addressed_character_name and self.dialogue_beat:
+                target = str(self.dialogue_beat.speaker_id)
+            if target in speakers:
+                draft.addressed_character_name = people[target]
+            self._apply_ownership(draft, player_input, controlled_id)
+            self._check_places(draft, references, location_catalog)
+            contract = normalize_intent_draft(draft, player_input)
+            if contract.addressed_response_requested and target in speakers:
+                contract.addressed_character_id = UUID(target)
             if data.get("mundane_result") is not None and is_mundane_contract(contract):
                 self.mundane_result = MundaneResultDraft.model_validate(data["mundane_result"])
             self.audit.append(

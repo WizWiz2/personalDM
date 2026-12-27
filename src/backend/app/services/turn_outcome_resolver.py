@@ -1788,6 +1788,9 @@ class TurnOutcomeResolver:
                 draft, contract, newcomer,
                 bound_response_speaker=contract.addressed_character_name if existing_addressee else None,
             )
+            if (contract.addressed_character_id and existing_addressee
+                    and decision.addressed_response is not None):
+                decision.addressed_response.speaker_id = contract.addressed_character_id
             request = draft.request_outcome
             if request is None and request_speaker_id and len(contract.actions) == 1:
                 action = contract.actions[0]

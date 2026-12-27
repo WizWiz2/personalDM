@@ -214,7 +214,8 @@ class TurnAuthorityService:
                 introductions=introductions,
                 present_names=present_names,
                 target_location_id=(target_state.location_id if target_state else None),
-                addressee=(planned_response.speaker_name if planned_response else None),
+                addressee=(planned_response.speaker_name
+                           if planned_response and not planned_response.speaker_id else None),
             )
         except AuthorityResolutionError as exc:
             raise TurnAuthorityError(str(exc)) from exc
@@ -379,15 +380,28 @@ class TurnAuthorityService:
         ]
         sole = npcs[0] if len(npcs) == 1 else None
         addressed = bool(plan and plan.addressed_response_requested)
-        owner_name = actor.canonical_name if actor else (
-            (npc_resolution.addressee or sole) if addressed else None
-        )
-        owner = next(
-            (entity for entity in all_characters
-             if owner_name and identity_key(entity.canonical_name) == identity_key(owner_name)),
-            None,
-        )
+        bound_id = planned_response.speaker_id if planned_response else None
+        if actor:
+            owner, owner_name = actor, actor.canonical_name
+        elif bound_id:
+            # The frozen ID may have left during this action sequence. Never
+            # move their reply or name reveal to the only remaining bystander.
+            eligible = set(getattr(target_state, "participant_ids", ()))
+            eligible.update(arrival.entity_id for arrival in npc_resolution.existing_arrivals)
+            eligible.discard(campaign.player_character_id)
+            owner = next((e for e in all_characters
+                          if addressed and e.id == bound_id and e.id in eligible), None)
+            owner_name = owner.canonical_name if owner else None
+        else:
+            owner_name = (npc_resolution.addressee or sole) if addressed else None
+            owner = next(
+                (entity for entity in all_characters
+                 if owner_name and identity_key(entity.canonical_name) == identity_key(owner_name)),
+                None,
+            )
         response = authority.addressed_response if owner_name else None
+        if bound_id and (not owner or owner.id != bound_id):
+            response = None
         update = {
             "beat_owner_id": owner.id if owner else None,
             "beat_owner_name": owner_name,

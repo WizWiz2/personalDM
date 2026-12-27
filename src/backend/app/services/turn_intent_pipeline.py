@@ -191,6 +191,33 @@ class TurnIntentPlanningPipeline:
             for key in [str(location.id)]
         }
 
+    async def _dialogue_focus(self, campaign_id: UUID, scene_id: UUID, present: set[str]) -> str | None:
+        """Offer a continuation, never force it. Ignore stale names and narrator prose."""
+        if not present:
+            return None
+        snapshots = await self._session.execute(
+            select(Turn.scene_id, Turn.context_snapshot)
+            .where(Turn.campaign_id == str(campaign_id), Turn.role == "assistant",
+                   Turn.status == "active")
+            .order_by(Turn.created_at.desc(), literal_column("turns.rowid").desc()).limit(2)
+        )
+        for scene, raw in snapshots:
+            if scene != str(scene_id):
+                return None
+            try:
+                snapshot = json.loads(raw or "{}")
+                authority = snapshot.get("turn_authority") or {}
+                response = authority.get("addressed_response") or {}
+                speaker = response.get("speaker_id") or authority.get("beat_owner_id")
+                if speaker:
+                    return speaker if speaker in present else None
+                introduced = (snapshot.get("turn_materialization") or {}).get("introduced_character_ids")
+                if introduced:
+                    return introduced[0] if len(introduced) == 1 and introduced[0] in present else None
+            except (ValueError, TypeError, AttributeError, KeyError):
+                return None
+        return None
+
     async def _recent_requests(self, campaign_id: UUID, scene_id: UUID, speaker_id: UUID) -> dict:
         """Only published, active answers from this speaker and scene can supply continuity."""
         request = aliased(Turn)
@@ -247,6 +274,12 @@ class TurnIntentPlanningPipeline:
                 # Contact seeking does not change the seeded director selection with a companion present.
                 moves = select_director_moves(master.resolved, master.state.rhythm, campaign_id=str(campaign_id))
                 dialogue_master = outcome_master_block(master.resolved, list(moves.moves))
+        present_ids = set(action_reference_catalog(
+            [m for m in context_messages if m.role == "system"], "Physically present characters:",
+        ))
+        focus = await self._dialogue_focus(
+            campaign_id, scene_id, present_ids - {str(campaign.player_character_id)},
+        ) if scene_id and not empty_cast else None
         contract = await self._intent.interpret(
             selection,
             context_messages,
@@ -254,6 +287,7 @@ class TurnIntentPlanningPipeline:
             location_references=names,
             location_catalog=catalog,
             dialogue_master=dialogue_master,
+            dialogue_focus=focus,
         )
         known_cast = None
         addressee_id = None
@@ -269,7 +303,7 @@ class TurnIntentPlanningPipeline:
                 campaign_id, entity_type="character",
             ) if entity.status != "inactive"]
             known_cast = {str(entity.id): entity.canonical_name for entity in cast}
-            request_actor_id = contract.npc_request_addressee_id
+            request_actor_id = contract.addressed_character_id or contract.npc_request_addressee_id
             if request_actor_id is None and len(contract.actions) == 1:
                 request_actor_id = contract.actions[0].requested_actor_id
             if request_actor_id is not None:
@@ -538,6 +572,7 @@ class TurnIntentPlanningPipeline:
                 "requested_actions": len(contract.actions),
                 "planned_steps": len(plan.action_sequence.steps),
             },
+            "dialogue_focus_id": focus,
             "intent_contract": contract.model_dump(mode="json"),
             "outcome_decision": decision.model_dump(mode="json"),
             "intent_audit": list(self._intent.audit),
