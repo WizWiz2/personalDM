@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, String, Text, false
+from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text, false
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.engine import Base
@@ -67,5 +67,6 @@ class SceneTransition(Base):
         Boolean, default=False, server_default=false(), nullable=False
     )
     previous_time_label: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    previous_time_order: Mapped[int | None] = mapped_column(Integer, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
     undone_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)

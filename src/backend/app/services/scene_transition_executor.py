@@ -263,9 +263,12 @@ class SceneTransitionExecutor:
             campaign_locations = await self._locations.list_by_campaign(campaign_id)
         reused_id = await self._scene_at(campaign_id, source_scene_id, source_location_id, target_location_id)
         previous_time_label = None
+        previous_time_order = None
         if reused_id:
             target_scene = await self._scenes.get_by_id(reused_id)
-            previous_time_label = (await self._state.ensure_runtime_state(reused_id)).world_time_label
+            before = await self._state.ensure_runtime_state(reused_id)
+            previous_time_label = before.world_time_label
+            previous_time_order = before.world_time_order
             await self._session.execute(delete(SceneParticipant).where(
                 SceneParticipant.scene_id == str(reused_id),
                 SceneParticipant.entity_id.in_(select(Character.entity_id).where(
@@ -343,6 +346,7 @@ class SceneTransitionExecutor:
             detector="turn_planner",
             target_reused=reused_id is not None,
             previous_time_label=previous_time_label,
+            previous_time_order=previous_time_order,
         )
         self._session.add(row)
         await self._session.flush()
@@ -913,6 +917,8 @@ async def release_transition_target(session: AsyncSession, transition: SceneTran
         runtime = await session.get(SceneRuntimeState, transition.target_scene_id)
         if runtime:
             runtime.world_time_label = transition.previous_time_label
+            if transition.previous_time_order is not None:
+                runtime.world_time_order = transition.previous_time_order
         return
     target = await session.get(Scene, transition.target_scene_id)
     if target:

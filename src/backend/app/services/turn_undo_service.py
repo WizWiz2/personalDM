@@ -118,6 +118,21 @@ class TurnUndoService:
             assistant_turn.id,
         ):
             return False
+        # Unwind the publication tick first. Its snapshot is already AFTER
+        # preparation, which may have changed the clock of a reused scene.
+        raw = assistant_turn.context_snapshot
+        try:
+            snapshot = json.loads(raw) if isinstance(raw, str) else raw
+        except ValueError:
+            snapshot = {}
+        snapshot = snapshot if isinstance(snapshot, dict) else {}
+        before = snapshot.get("world_clock_before") or {}
+        if before.get("scene_id") and isinstance(before.get("world_time_order"), int):
+            runtime = await self._session.get(SceneRuntimeState, str(before["scene_id"]))
+            if runtime is not None:
+                runtime.world_time_order = before["world_time_order"]
+                runtime.world_time_label = before.get("world_time_label")
+
         # A place the undone turn catalogued must not stay a binding target for the redo.
         for place in (await self._session.execute(select(Entity).where(
             Entity.campaign_id == str(campaign_id), Entity.entity_type == "location",
@@ -127,16 +142,8 @@ class TurnUndoService:
 
         # Prefer restoring the pre-commit rhythm snapshot from the undone turn when present.
         try:
-            import json
-
             from app.services.master_service import MasterService
 
-            snapshot = {}
-            raw = getattr(assistant_turn, "context_snapshot", None) or "{}"
-            if isinstance(raw, str):
-                snapshot = json.loads(raw) if raw else {}
-            elif isinstance(raw, dict):
-                snapshot = raw
             gm = ((snapshot.get("turn_planner") or {}).get("telemetry") or {}).get("game_master")
             rhythm_before = None
             if isinstance(gm, dict):
@@ -283,20 +290,6 @@ class TurnUndoService:
                 UUID(move_before["origin_location_id"]),
                 expected_origin=UUID(move_before["destination_location_id"]),
             )
-        # Undo latest completed turn also restores the preceding paced clock.
-        # A scene transition handles its own clock rollback separately; only
-        # snapshots actually advanced by publication carry world_clock_before.
-        row = await self._session.get(Turn, str(assistant_turn_id))
-        try:
-            payload = json.loads(row.context_snapshot or "{}") if row else {}
-            before = payload.get("world_clock_before") or {}
-        except (TypeError, ValueError):
-            before = {}
-        if before.get("scene_id"):
-            scene = await self._session.get(SceneRuntimeState, str(before["scene_id"]))
-            if scene is not None and isinstance(before.get("world_time_order"), int):
-                scene.world_time_order = before["world_time_order"]
-                scene.world_time_label = before.get("world_time_label")
         # Curator-created working-memory rows from the undone turn must not remain active.
         # Existing theses changed by a curator are not reconstructed here; unlike durable canon,
         # they are short-lived scene working memory and will be reconciled on the next active turn.

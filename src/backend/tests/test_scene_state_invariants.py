@@ -290,6 +290,7 @@ async def test_time_transition_inherits_and_advances_world_time(
     assert await executor.rollback_transition(transition.transition_id)
     restored = await state.get(campaign_id, source.id)
     assert restored.world_time_label == "ночь" and restored.scene_status == "active"
+    assert restored.world_time_order == 7
 
 
 def test_scene_clock_is_a_typed_part_of_day_not_player_wording():
