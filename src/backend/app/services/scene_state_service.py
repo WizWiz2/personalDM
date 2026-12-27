@@ -261,29 +261,19 @@ class SceneStateService:
 
         object_rows = []
         if location_id:
-            object_rows = (
-                await self._session.execute(
-                    select(Entity, Item)
-                    .join(Item, Item.entity_id == Entity.id)
-                    .where(
-                        or_(
-                            Item.current_location_id == str(location_id),
-                            Item.current_owner_id == campaign.player_character_id,
-                        )
-                    )
-                    .order_by(Entity.canonical_name)
+            object_rows = (await self._session.execute(
+                select(Entity, Item).join(Item, Item.entity_id == Entity.id)
+                .where(
+                    Entity.campaign_id == str(campaign_id), Entity.status != "destroyed",
+                    or_(
+                        Item.current_location_id == str(location_id),
+                        Item.current_owner_id == campaign.player_character_id if campaign.player_character_id else False,
+                    ),
                 )
-            ).all()
-
-        held_ids = set(
-            (
-                await self._session.execute(
-                    select(Item.entity_id).where(
-                        Item.current_owner_id == campaign.player_character_id,
-                    )
-                )
-            ).scalars().all()
-        ) if campaign.player_character_id else set()
+                .order_by(Entity.canonical_name, Entity.id)
+            )).all()
+        held = [entity for entity, item in object_rows
+                if campaign.player_character_id and item.current_owner_id == campaign.player_character_id]
 
         exits = (
             await self.list_exits(campaign_id, location_id)
@@ -334,9 +324,8 @@ class SceneStateService:
                 entity.id: item.placement_detail
                 for entity, item in object_rows if item.placement_detail
             },
-            player_inventory_names=[
-                entity.canonical_name for entity, _ in object_rows if entity.id in held_ids
-            ],
+            player_inventory_ids=[UUID(entity.id) for entity in held],
+            player_inventory_names=[entity.canonical_name for entity in held],
             available_exits=exits,
             invariant_errors=errors,
         )
@@ -513,13 +502,13 @@ class SceneStateService:
             + (f" ({item.access_rule})" if item.access_rule else "")
             for item in state.available_exits
         ) or "none recorded"
-        carried = set(state.player_inventory_names)
+        carried = set(state.player_inventory_ids)
         objects = ", ".join(
             f"{name} [id={object_id}]"
             + (f" [exact placement: {state.object_placements[str(object_id)]}]"
                if str(object_id) in state.object_placements else "")
             for object_id, name in zip(state.object_ids, state.object_names)
-            if name not in carried
+            if object_id not in carried
         ) or "none recorded"
         # F-32: a carried item can be tucked into a named bag or pocket
         # without ever leaving player custody; keep this exact location in
@@ -530,7 +519,7 @@ class SceneStateService:
                 if str(item_id) in state.object_placements else ""
             )
             for item_id, name in zip(state.object_ids, state.object_names)
-            if name in carried
+            if item_id in carried
         ) or ", ".join(state.player_inventory_names) or "none recorded"
         return (
             "[AUTHORITATIVE SCENE STATE]\n"

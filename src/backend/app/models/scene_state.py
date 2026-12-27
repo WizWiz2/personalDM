@@ -56,6 +56,7 @@ class SceneStateRead(BaseModel):
     object_ids: list[UUID] = Field(default_factory=list)
     object_names: list[str] = Field(default_factory=list)
     object_placements: dict[str, str] = Field(default_factory=dict)
+    player_inventory_ids: list[UUID] = Field(default_factory=list)
     player_inventory_names: list[str] = Field(default_factory=list)
     available_exits: list[LocationExitRead] = Field(default_factory=list)
     invariant_errors: list[str] = Field(default_factory=list)

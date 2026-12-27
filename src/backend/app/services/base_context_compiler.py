@@ -66,7 +66,7 @@ class ContextCompiler:
         result = await self._session.execute(
             select(Entity.id, Entity.canonical_name)
             .join(Item, Item.entity_id == Entity.id)
-            .where(Item.current_owner_id == str(owner_id))
+            .where(Item.current_owner_id == str(owner_id), Entity.status != "destroyed")
             .order_by(Entity.canonical_name)
         )
         return [(UUID(entity_id), name) for entity_id, name in result.all()]

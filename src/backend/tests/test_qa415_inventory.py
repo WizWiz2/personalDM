@@ -88,3 +88,40 @@ async def test_new_objects_share_a_label_with_each_other_and_a_remote_item(file_
         assert await check.get(Entity, first) is None
         assert await check.get(Entity, second) is None
         assert (await check.get(Item, previous)).current_location_id == str(remote)
+
+
+@pytest.mark.asyncio
+async def test_namesake_on_table_remains_selectable_when_player_carries_one(db_session):
+    from app.services.context_compiler import ContextCompiler
+    from app.services.planning_context import action_reference_catalog
+    from app.services.scene_state_service import SceneStateService
+
+    cid, room, _, hero, _, _, scene = await _world(db_session)
+    held = await _item(db_session, cid, "Медная чашка", None, owner=hero)
+    table = await _item(db_session, cid, "Медная чашка", None, location=room)
+    state = await SceneStateService(db_session).get(cid, scene)
+    messages, _ = await ContextCompiler(db_session).compile_context(cid, scene_id=scene)
+    floor = action_reference_catalog(messages, "Objects physically here:")
+    assert table in floor and held not in floor
+    assert list(map(str, state.player_inventory_ids)) == [held]
+
+
+@pytest.mark.asyncio
+async def test_merged_units_do_not_stay_selectable_in_any_inventory(db_session):
+    from app.services.action_item_creation import merge_units
+    from app.services.base_context_compiler import ContextCompiler as BaseCompiler
+    from app.services.context_compiler import ContextCompiler
+    from app.services.planning_context import action_reference_catalog, item_reference_states
+    from app.services.scene_state_service import SceneStateService
+
+    cid, _, _, hero, _, _, scene = await _world(db_session)
+    purse = await _item(db_session, cid, "Кошель", 1, owner=hero)
+    spent = await _item(db_session, cid, "Сдача", 2, owner=hero, split_from=purse)
+    await merge_units(db_session, await db_session.get(Item, spent))
+    assert (await db_session.get(Item, purse)).quantity == 3
+    state = await SceneStateService(db_session).get(cid, scene)
+    assert spent not in {str(i) for i in state.object_ids}
+    assert {str(key) for key, _ in await BaseCompiler(db_session)._owned_items(hero)} == {purse}
+    messages, _ = await ContextCompiler(db_session).compile_context(cid, scene_id=scene)
+    assert set(action_reference_catalog(messages, "Player-owned items:")) == {purse}
+    assert {str(i.item_id) for i in item_reference_states(messages) if i.owner_id == hero} == {purse}

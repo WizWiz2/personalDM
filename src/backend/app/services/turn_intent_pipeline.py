@@ -354,6 +354,7 @@ class TurnIntentPlanningPipeline:
                     .join(Character, Character.entity_id == Item.current_owner_id)
                     .where(
                         Entity.campaign_id == str(campaign_id),
+                        Entity.status != "destroyed",
                         Character.current_location_id == str(location_id),
                         Item.current_owner_id != str(campaign.player_character_id or ""),
                     )

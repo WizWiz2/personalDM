@@ -96,6 +96,7 @@ class SceneStateContextProvider:
                 .join(Item, Item.entity_id == Entity.id)
                 .where(
                     Entity.campaign_id == str(request.campaign_id),
+                    Entity.status != "destroyed",
                     Item.current_owner_id == campaign.player_character_id,
                 )
                 .order_by(Entity.canonical_name)
