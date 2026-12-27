@@ -1140,8 +1140,6 @@ def _outcome_wire_model(
                     continue
                 if effect == "item_creation" and not any(item.after_action_index == index for item in self.item_introductions):
                     raise ValueError("Successful artifact creation requires a typed introduction at its source index")
-                if effect == "item_read" and not any(read.action_index == index for read in self.item_revelations):
-                    raise ValueError("Successful document reading requires concrete typed disclosed content")
             for source, count in (required_artifact_counts or {}).items():
                 if source in outcomes and outcomes[source].resolution == "auto_success" and sum(
                     item.after_action_index == source for item in self.item_introductions

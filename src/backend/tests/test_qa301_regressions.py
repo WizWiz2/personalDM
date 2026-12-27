@@ -24,7 +24,6 @@ from app.services.published_speech_memory import remember_published_speech
 from app.services.turn_authority_resolvers import NpcIntroductionResolver
 from app.services.turn_authority_validator import TurnAuthorityValidator
 from app.services.turn_outcome_resolver import _outcome_wire_model
-from app.services.turn_planner import PlanContractError
 from app.services.turn_undo_service import TurnUndoService
 from app.services.world_momentum_service import WorldMomentumService
 from tests.test_qa219_regressions import _world
@@ -42,8 +41,10 @@ async def test_successful_read_exposes_and_preserves_the_exact_registered_docume
         action_type="service", intent="Прочесть вслух адресата документа.", subject_item_id=letter,
         expected_effect="item_read")])
     missing = TurnOutcomeDecision(action_outcomes=[success(text="Оператор оглашает реквизиты.")])
-    with pytest.raises(PlanContractError, match="Successful reading"):
-        await ActionPlanCompiler(db_session).compile(cid, contract, missing)
+    blocked = await ActionPlanCompiler(db_session).compile(cid, contract, missing)
+    [failed] = blocked.action_sequence.steps
+    assert failed.resolution == "blocked" and not failed.observable_outcome
+    assert not failed.item_revelations
     text = "Адресат: Вера Люнд. Доставить на береговой пост."
     decision = missing.model_copy(update={"item_revelations": [ItemContentRevelation(
         item_id=letter, action_index=0, content=text)]})
@@ -292,3 +293,30 @@ async def _assert_prepared_timeout(db_session, monkeypatch):
     assert (await db_session.get(Item, str(letter))).current_owner_id == str(npc)
     run = (await db_session.execute(select(GenerationRun).where(GenerationRun.campaign_id == str(cid)))).scalar_one()
     assert run.status == "failed" and "wall-clock" in run.error
+
+
+@pytest.mark.asyncio
+async def test_missing_disclosure_does_not_kill_independent_actions(db_session):
+    from app.services.turn_outcome_resolver import normalize_outcome_draft
+
+    cid, _, _, _, _, letter, scene = await _world(db_session)
+    contract = PlayerIntentContract(summary="Осмотреть стол и прочесть письмо.", actions=[
+        PlayerActionIntent(action_type="observation", intent="Осмотреть стол."),
+        PlayerActionIntent(action_type="observation", intent="Прочесть письмо.",
+                           subject_item_id=letter, expected_effect="item_read"),
+    ])
+    wire = _outcome_wire_model(2, required_effects={1: "item_read"})
+    outcomes = [
+        dict(action_index=i, resolution="auto_success", safe_mundane=True, npc_response="not_applicable",
+             observable_outcome=outcome)
+        for i, outcome in enumerate(["На столе бумага.", "Строки прочитаны."])
+    ]
+    draft = wire.model_validate({"action_outcomes": outcomes})
+    decision = normalize_outcome_draft(draft, contract)
+    plan = await ActionPlanCompiler(db_session).compile(cid, contract, decision)
+    assert "Строки прочитаны." not in plan.observable_consequences
+    report = await _execute(db_session, cid, scene, contract, decision)
+    assert [step.status for step in report.steps] == ["completed", "blocked"]
+    assert report.steps[0].observable_outcome == "На столе бумага."
+    from app.services.item_content_authority import revealed_item_contents
+    assert str(letter) not in await revealed_item_contents(db_session, cid)

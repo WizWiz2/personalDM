@@ -18,6 +18,7 @@ from app.models.player_intent import (
 )
 from app.models.turn_authority import NewcomerItemHandoff, PlannedNpcIntroduction
 from app.services.entity_identity import identity_key
+from app.services.llm_usage_tracker import record_decision
 from app.services.item_state_authority import load_item_states
 from app.services.scene_state_service import SceneStateService
 from app.services.turn_authority_planner import CoordinatedTurnPlan
@@ -541,16 +542,21 @@ class ActionPlanCompiler:
                     item.after_action_index == index for item in decision.item_introductions
                 ):
                     raise PlanContractError("Successful artifact creation is missing its typed item introduction")
+                reason = None
                 if action.expected_effect == "item_read" and not any(
                     read.action_index == index and read.item_id == action.subject_item_id
                     for read in decision.item_revelations
                 ):
-                    raise PlanContractError("Successful reading requires concrete content for its registered document")
-                if action.expected_effect == "item_change" and not any(
+                    reason = "Разобрать содержание документа не удалось."
+                elif action.expected_effect == "item_change" and not any(
                     change.action_index == index for change in decision.item_property_changes
                 ) and not any(item.after_action_index == index and item.taken_from_item_id
                               for item in decision.item_introductions):
                     reason = "Изменение предмета не подтверждено."
+                if reason:
+                    record_decision("validation_failures", "blocked", {
+                        "action_index": index, "missing_effect": action.expected_effect,
+                    }, role="planner")
                     outcome = outcome_by_index[index] = outcome.model_copy(update={
                         "resolution": "blocked",
                         "safe_mundane": False,
@@ -822,6 +828,12 @@ class ActionPlanCompiler:
         addressed = contract.addressed_response_requested and (
             decision.addressed_response is not None or contract.addressed_character_name is None
         )
+        # Free-form consequences have no source indices. After a downgraded
+        # outcome only the individual executed steps can supply a safe preview.
+        downgraded = any(
+            o.resolution == "auto_success" and outcome_by_index[o.action_index].resolution == "blocked"
+            for o in decision.action_outcomes
+        )
         plan = CoordinatedTurnPlan(
             player_intent=contract.summary,
             resolution=decision.resolution,
@@ -850,7 +862,7 @@ class ActionPlanCompiler:
                 if addressed
                 else None
             ),
-            observable_consequences=decision.observable_consequences,
+            observable_consequences=[] if downgraded else decision.observable_consequences,
             character_beats=decision.character_beats,
             addressed_response=decision.addressed_response,
             narration_guidance=decision.narration_guidance,
