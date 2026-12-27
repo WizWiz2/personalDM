@@ -578,3 +578,82 @@ async def test_npc_request_result_survives_a_narrator_outage_and_continues(
         recent = await TurnIntentPlanningPipeline(published, None)._recent_requests(cid, scene, npc)
         assert set(recent) == {prior}
         assert recent[prior]["decision"] == first
+
+
+def test_invalid_movement_retry_is_based_on_positions_not_free_step_descriptions():
+    """P63 reported a completed interaction and observation, but no executed travel."""
+    room, other = uuid4(), uuid4()
+    steps = [
+        {"action_type": kind, "status": "completed", "observable_outcome": text,
+         "source_location_id": str(room), "target_location_id": str(room)}
+        for kind, text in (("interaction", "Проходит в соседний вагон."), ("observation", "Видит толпу."))
+    ]
+    auth = TurnAuthority(
+        campaign_id=uuid4(), trigger_turn_id=uuid4(), player_input="Смотрю в проход.",
+        source_location_id=room, place_frame={"location_id": str(room)},
+        target_location_path=["Чайный вагон"], scene_disposition="sequence",
+        action_sequence={"steps": steps}, present_character_names=["Тим", "Пассажир"],
+    )
+    rejection = _validation({"violation_type": "invalid_movement", "evidence": "Переходит.",
+                             "correction": "Остаться в текущей локации."})
+    frame = NarrationPublicationGuard.stationary_retry(auth, rejection)
+    assert frame["location_change_authorized"] is False
+    assert frame["target_location"] == ["Чайный вагон"]
+    assert frame["present_characters"] == ["Тим", "Пассажир"]
+    assert [(s["action_type"], s["status"], s.get("outcome")) for s in frame["executed_steps"]] == [
+        ("interaction", "completed", None), ("observation", "completed", None)]
+    assert not frame.get("observable_consequences")
+    assert auth.executed_steps()[0]["outcome"] == steps[0]["observable_outcome"]
+    assert NarrationPublicationGuard.stationary_retry(auth, None) is None
+    moved = auth.model_copy(update={"transition_type": "location_transition",
+                                    "place_frame": {"location_id": str(other)}})
+    assert NarrationPublicationGuard.stationary_retry(moved, rejection) is None
+
+
+@pytest.mark.interagent_contract_enforced
+@pytest.mark.asyncio
+@pytest.mark.parametrize("still_moves", [False, True])
+async def test_stationary_retry_is_validated_and_cannot_create_a_trip(db_session, still_moves):
+    from sqlalchemy import text
+    from tests.test_qa413_shown_prefix import _Narrator
+
+    cid = uuid4()
+    await CampaignRepository(db_session).create(cid, CampaignCreate(name="Stationary retry"))
+    user = await TurnRepository(db_session).create(cid, TurnCreate(role="user", content="Осматриваюсь."))
+    await db_session.commit()
+    authority = TurnAuthority(
+        campaign_id=cid, trigger_turn_id=user.id, player_input=user.content, scene_disposition="sequence",
+        target_location_path=["Купе"], action_sequence={"steps": [
+            {"action_type": "interaction", "status": "completed", "observable_outcome": "Переходит в тамбур."},
+        ]},
+    )
+    drafts = ["Ты переходишь в тамбур.", "Ты выходишь из купе.",
+              "Ты идёшь в тамбур." if still_moves else "В купе тихо."]
+
+    class MovementRouter(_RejectingRouter):
+        async def generate_json(self, provider, selection, messages, **kwargs):
+            anchors = json.loads(messages[-1].content.rsplit("[SENTENCE ANCHORS]\n", 1)[1])
+            return {"violations": [], "location_change_claims": [
+                ref for ref, phrase in anchors.items() if phrase in drafts[:2] or still_moves
+            ]}
+
+    selection = _selection(cid)
+    narrator = _Narrator(drafts)
+    pipeline = AuthorityNarrationPipeline(db_session, router=MovementRouter(selection), provider=narrator)
+    generation = pipeline.generate(
+        campaign_id=cid, trigger_turn_id=user.id, scene_id=None, narrator_selection=selection,
+        narrator_messages=[ChatMessage(role="system", content="Narrate")], authority=authority,
+    )
+    if still_moves:
+        with pytest.raises(NarrationRefused):
+            await generation
+    else:
+        result = await generation
+        assert result.text == drafts[-1] and result.validation_status == "repaired"
+        audit = (await db_session.execute(text(
+            "SELECT attempts_json, final_text FROM narration_validation_runs WHERE trigger_turn_id=:id"
+        ), {"id": str(user.id)})).one()
+        assert [a["verdict"] for a in json.loads(audit.attempts_json)] == ["repair_required", "repair_required", "pass"]
+        assert audit.final_text == result.text
+    assert len(narrator.calls) == 3
+    assert not authority.has_location_change_authority()

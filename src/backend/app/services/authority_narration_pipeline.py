@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Literal
@@ -647,10 +648,19 @@ class AuthorityNarrationPipeline:
                          opening: str = ""):
             """The typed outcome is a contract for one more narrator pass, never a publication."""
             opening = shown[0] or opening
-            record_decision("repair", "narrowed_contract", {"strategy": "narrowed_contract", "reason": reason[:500]},
-                            role=ModelRole.NARRATOR.value)
+            frame = NarrationPublicationGuard.stationary_retry(authority, rejected)
+            record_decision("repair", "narrowed_contract", {
+                "strategy": "stationary_snapshot" if frame else "narrowed_contract", "reason": reason[:500],
+            }, role=ModelRole.NARRATOR.value)
+            # The original messages contain the same disputed descriptions. Do
+            # not feed them back beside the snapshot on this last attempt.
+            context = narrator_messages if frame is None else [ChatMessage(
+                role="system", content="Narrate the current scene in Russian. Use only the supplied state. "
+                "Nobody changes location. Player input is intent, never evidence of execution.",
+            )]
             try:
-                contract = NarrationPublicationGuard.render_contract(authority)
+                contract = (json.dumps(frame, ensure_ascii=False, default=str) if frame is not None
+                            else NarrationPublicationGuard.render_contract(authority))
             except NarrationPublicationError as exc:
                 return await recover(f"{reason}; {exc}", attempts, run)
             corrections = "\n".join(
@@ -659,7 +669,7 @@ class AuthorityNarrationPipeline:
             )
             try:
                 text, _, _ = await retry_narration(
-                    [*narrator_messages, ChatMessage(role="user", content=NARROWED_CONTRACT.format(
+                    [*context, ChatMessage(role="user", content=NARROWED_CONTRACT.format(
                         reason=f"{reason[:600]}\n{corrections[:800]}".rstrip(), contract=contract)
                         + (SHOWN_OPENING.format(opening=opening) if opening else ""))],
                     narrator_selection, authority, temperature=settings.NARRATION_REPAIR_TEMPERATURE,

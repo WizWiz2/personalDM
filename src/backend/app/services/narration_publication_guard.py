@@ -118,6 +118,34 @@ class NarrationPublicationGuard:
         prefix = "Переход не завершён. " if steps[-1]["status"] == "blocked" else ""
         return f"{prefix}Текущее место — «{authority.target_location_path[-1]}»."
 
+    @staticmethod
+    def stationary_retry(
+        authority: TurnAuthority, rejected: NarrationValidationResult | None,
+    ) -> dict | None:
+        """After a rejected trip, rebuild the rendering input from actual positions.
+
+        A completed interaction can contain a planner description of travel which
+        was never executed. Preserve the original authority for audit and validation.
+        """
+        if not rejected or not any(
+            v.violation_type == "invalid_movement" and v.severity == "error" for v in rejected.violations
+        ):
+            return None
+        if (authority.has_location_change_authority() or not authority.target_location_path
+                or not authority.executed_steps()):
+            return None
+        frame = authority.repair_payload()
+        for step in frame["executed_steps"]:
+            if step["status"] == "completed":
+                step.pop("outcome", None)
+        if "request_outcome" in frame:
+            frame["request_outcome"].pop("consequences", None)
+        frame["place_frame"] = authority.place_frame
+        frame["pending_player_choice"] = authority.pending_player_choice
+        if authority.beat_owner_id:
+            frame["beat_owner"] = {"id": str(authority.beat_owner_id), "name": authority.beat_owner_name}
+        return frame
+
     @classmethod
     def render_contract(cls, authority: TurnAuthority) -> str:
         """Typed outcome lines for a narrowed narrator contract (never published as-is)."""
