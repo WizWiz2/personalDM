@@ -55,3 +55,34 @@ def test_omitted_forced_fields_validate_to_their_only_value():
     })
     outcome = draft.action_outcomes[0]
     assert (outcome.blocking_reason, outcome.blocking_evidence_ref, draft.npc_item_handoffs) == (None, None, [])
+
+
+def test_pruning_forced_empty_arrays_drops_only_unreachable_definitions():
+    schema = {
+        "type": "object", "properties": {
+            "effects": {"type": "array", "maxItems": 0, "items": {"$ref": "#/$defs/Unused"}},
+            "decision": {"$ref": "#/$defs/Decision"},
+        },
+        "$defs": {
+            "Unused": {"type": "object", "properties": {"free": {}}},
+            "Decision": {"type": "object", "properties": {"target": {"$ref": "#/$defs/Target"}}},
+            "Target": {"type": "object", "properties": {"next": {"$ref": "#/$defs/Target"}}},
+        },
+    }
+    wire = LLMProvider._strict_schema(LLMProvider._compact_schema(schema))
+    assert set(wire["$defs"]) == {"Decision", "Target"}
+    assert wire["required"] == ["decision"]
+
+
+def test_compact_outcome_input_roundtrips_the_entire_frozen_contract():
+    from app.models.player_intent import PlayerActionIntent, PlayerIntentContract
+
+    contract = PlayerIntentContract(
+        summary="Принести свиток", addressed_response_requested=True,
+        addressed_character_id=uuid4(), protected_player_decisions=["Не читать"],
+        actions=[PlayerActionIntent(action_type="inventory", intent="Передать свиток",
+                 item_id=uuid4(), inventory_operation="give", inventory_target_id="npc:2")],
+    )
+    payload = contract.outcome_input_json()
+    assert len(payload) < len(contract.model_dump_json())
+    assert PlayerIntentContract.model_validate_json(payload) == contract

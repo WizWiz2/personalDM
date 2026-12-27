@@ -344,6 +344,26 @@ class LLMProvider:
             result["properties"] = {k: v for k, v in result["properties"].items() if k not in fixed}
             if "required" in result:
                 result["required"] = [name for name in result["required"] if name not in fixed]
+        # Fixed empty channels can leave large orphaned Pydantic definitions.
+        # Follow references from the actual root, including recursive definitions.
+        if "$defs" in result:
+            definitions = result.pop("$defs")
+            reachable = set()
+            pending = [result]
+            while pending:
+                node = pending.pop()
+                if isinstance(node, list):
+                    pending.extend(node)
+                elif isinstance(node, dict):
+                    pending.extend(node.values())
+                    ref = node.get("$ref")
+                    if isinstance(ref, str) and ref.startswith("#/$defs/"):
+                        name = ref.split("/")[2].replace("~1", "/").replace("~0", "~")
+                        if name in definitions and name not in reachable:
+                            reachable.add(name)
+                            pending.append(definitions[name])
+            if reachable:
+                result["$defs"] = {k: v for k, v in definitions.items() if k in reachable}
         return result
 
     @classmethod

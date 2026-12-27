@@ -157,6 +157,10 @@ class PlayerIntentContract(BaseModel):
     # People the human names who are not here: each becomes typed offscreen canon this turn.
     named_absent_people: list[str] = Field(default_factory=list, max_length=2)
 
+    def outcome_input_json(self) -> str:
+        """Compact transport to the resolver. Keep full snapshots for audit and replay."""
+        return self.model_dump_json(exclude_defaults=True)
+
     def required_artifact_counts(self) -> dict[int, int]:
         counts = {}
         for action in self.actions:

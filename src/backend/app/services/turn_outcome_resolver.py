@@ -1505,7 +1505,7 @@ class TurnOutcomeResolver:
                         + "\n[ВВОД ИГРОКА]\n"
                         + player_input
                         + "\n[ВЫБРАННЫЕ ДЕЙСТВИЯ]\n"
-                        + contract.model_dump_json(),
+                        + contract.outcome_input_json(),
                     ),
                 ],
                 max_tokens=700,
@@ -1727,7 +1727,7 @@ class TurnOutcomeResolver:
                                 + _indexed_evidence(authoritative_context + "\n" + player_input,
                                                     start=len(_evidence_sources(authoritative_context)))
                                 + "\n\n[PLAYER INTENT CONTRACT — immutable]\n"
-                                + contract.model_dump_json()
+                                + contract.outcome_input_json()
                                 + "\n\n[CURRENT RESPONSE OWNERSHIP]\n"
                                 + json.dumps(response_contract, ensure_ascii=False)
                                 + ("\n[RECENT PUBLISHED REQUESTS TO THIS NPC]\n"
