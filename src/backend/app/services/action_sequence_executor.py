@@ -23,7 +23,9 @@ from app.db.tables import (
 )
 from app.models.action_sequence import ActionSequenceExecution, ExecutedActionStep
 from app.models.item_state import ItemPropertyChange
-from app.services.action_item_creation import create_step_items, merge_units, undo_step_items, unmerge_units
+from app.services.action_item_creation import (
+    UnitSourceError, check_unit_sources, create_step_items, merge_units, undo_step_items, unmerge_units,
+)
 from app.services.initial_world_state import InitialWorldStateService
 from app.services.item_content_authority import revealed_item_contents
 from app.services.scene_bridge_service import SceneBridgeService
@@ -195,6 +197,24 @@ class ActionSequenceExecutor:
                 sequence.blocked_step_index = index
                 blocked = True
                 continue
+
+            if any(item.taken_from_item_id for item in step.item_creations):
+                campaign = await self._session.get(Campaign, str(campaign_id))
+                location = await self._scenes.get_location_id(current_scene_id) if current_scene_id else None
+                try:
+                    await check_unit_sources(
+                        self._session, campaign_id, campaign.player_character_id, location, step.item_creations,
+                        selected_id=step.split_subject_id, requested_actor_id=step.split_actor_id,
+                    )
+                except UnitSourceError as exc:
+                    db_step.status = "blocked"
+                    db_step.observable_outcome = None
+                    db_step.blocking_reason = db_step.public_blocking_reason = str(exc)
+                    db_step.target_scene_id = db_step.source_scene_id
+                    if sequence.blocked_step_index is None:
+                        sequence.blocked_step_index = index
+                    failed_items.update(str(item.reserved_item_id) for item in step.item_creations)
+                    continue
 
             for change in [*step.item_property_changes, *step.item_revelations]:
                 item = await self._session.get(Item, str(change.item_id))

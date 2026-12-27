@@ -3,8 +3,46 @@ import json
 
 from sqlalchemy import delete, func, select, update
 
-from app.db.tables import Entity, Item, ItemContentDisclosure, ItemCreationEffect, ItemPropertyEffect
+from app.db.tables import Character, Entity, Item, ItemContentDisclosure, ItemCreationEffect, ItemPropertyEffect
 from app.services.item_content_authority import revealed_item_contents
+
+
+class UnitSourceError(ValueError):
+    """A disputed split cannot transfer or create units."""
+
+
+async def check_unit_sources(session, campaign_id, player_id, location_id, introductions,
+                             *, selected_id=None, requested_actor_id=None):
+    """Check the whole batch before changing any source or creating its first child."""
+    remaining = {}
+    for item in introductions:
+        source_id = item.taken_from_item_id
+        if source_id is None:
+            continue
+        if selected_id is not None and str(source_id) != str(selected_id):
+            raise UnitSourceError("Источник не совпадает с выбранным предметом.")
+        key = str(source_id)
+        if key not in remaining:
+            source = await session.get(Item, key)
+            entity = await session.get(Entity, key)
+            if not source or not entity or entity.campaign_id != str(campaign_id) or entity.status == "destroyed":
+                raise UnitSourceError("Предмет больше недоступен.")
+            if source.current_owner_id:
+                actor = requested_actor_id or player_id
+                if source.current_owner_id != str(actor):
+                    raise UnitSourceError("Предмет находится у другого персонажа.")
+                if requested_actor_id:
+                    owner = await session.get(Character, str(requested_actor_id))
+                    if not owner or not location_id or owner.current_location_id != str(location_id):
+                        raise UnitSourceError("Владелец находится в другом месте.")
+            elif not location_id or source.current_location_id != str(location_id):
+                raise UnitSourceError("Предмет находится в другом месте.")
+            remaining[key] = source.quantity
+        count = remaining[key] if remaining[key] is not None else item.source_quantity_before
+        if count is not None:
+            if item.quantity > count:
+                raise UnitSourceError("В выбранном предмете недостаточно единиц.")
+            remaining[key] = count - item.quantity
 
 
 async def take_units(session, introduction) -> str | None:

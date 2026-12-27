@@ -99,6 +99,9 @@ class ActionStepPlan(BaseModel):
     # Discoveries are not custody operations; they retain their source action.
     item_revelations: list[ItemContentRevelation] = Field(default_factory=list, max_length=4)
     item_property_changes: list[ItemPropertyChange] = Field(default_factory=list, max_length=8)
+    # Frozen input and approved actor for a split, independent of the proposed product.
+    split_subject_id: UUID | None = None
+    split_actor_id: UUID | None = None
     item_creations: list[PlannedItemIntroduction] = Field(default_factory=list, max_length=4)
     transition: SceneTransitionPlan = Field(default_factory=SceneTransitionPlan)
 

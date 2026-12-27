@@ -201,3 +201,47 @@ async def test_unavailable_namesake_does_not_exclude_a_local_object(db_session):
         by_ref = {item["ref"]: item["item_id"] for item in payload["item_states"]}
         unavailable = {by_ref[ref] for ref in payload["unavailable_items"]}
         assert distant in unavailable and local not in unavailable
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source", ["remote", "other_holder", "spent", "overdraw", "substitution"])
+async def test_an_invalid_debit_blocks_only_that_split_and_its_transfer(file_db, source):
+    from sqlalchemy import select
+
+    from app.db.tables import ItemCreationEffect
+    from app.services.action_plan_compiler import ActionPlanCompiler
+
+    async with file_db() as session:
+        cid, _, remote, hero, npc, _, scene = await _world(session)
+        owner = None if source == "remote" else npc if source == "other_holder" else hero
+        purse = await _item(session, cid, "Кошель", 3, owner=owner, location=remote if not owner else None)
+        if source == "spent":
+            (await session.get(Entity, purse)).status = "destroyed"
+        selected = await _item(session, cid, "Кошель", 2, owner=hero) if source == "substitution" else purse
+        contract = PlayerIntentContract(summary="Отсчитываю монеты, передаю их. Осматриваю дверь.", actions=[
+            PlayerActionIntent(action_type="interaction", intent="Отсчитать монеты.",
+                               expected_effect="item_creation", subject_item_id=selected),
+            PlayerActionIntent(action_type="inventory", intent="Передать их.", inventory_operation="give",
+                               inventory_target_id=npc, produced_item_action_index=0, produced_item_ordinal=0),
+            PlayerActionIntent(action_type="observation", intent="Осмотреть дверь."),
+        ])
+        decision = TurnOutcomeDecision(action_outcomes=[
+            ActionOutcomeDecision(action_index=i, resolution="auto_success", observable_outcome=result)
+            for i, result in enumerate(["Монеты на ладони.", "Монеты переданы.", "На двери петли."])
+        ], item_introductions=[
+            PlannedItemIntroduction(canonical_name="Монеты", after_action_index=0, quantity=2,
+                                    taken_from_item_id=purse, owned_by_player=True, evidence="Монеты на ладони.")
+            for _ in range(2 if source == "overdraw" else 1)
+        ])
+        plan = await ActionPlanCompiler(session).compile(cid, contract, decision)
+        user = await TurnRepository(session).create(cid, TurnCreate(role="user", content=contract.summary, scene_id=scene))
+        report = await ActionSequenceExecutor(session).execute(cid, scene, user.id, plan.action_sequence)
+        await session.commit()
+    async with file_db() as check:
+        assert (await check.get(Item, purse)).quantity == 3
+        assert not (await check.scalars(select(ItemCreationEffect))).all()
+        report = await ActionSequenceExecutor(check).get(report.sequence_id)
+        assert [step.status for step in report.steps] == ["blocked", "skipped", "completed"]
+        assert report.steps[0].observable_outcome is None
+        assert report.steps[0].public_blocking_reason
+        assert report.steps[2].observable_outcome == "На двери петли."

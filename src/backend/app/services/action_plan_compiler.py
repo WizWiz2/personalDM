@@ -613,6 +613,10 @@ class ActionPlanCompiler:
                 elif step.inventory_operation in {"place", "drop"}:
                     virtual_owners[step.item_id] = None
             step.item_creations = list(created_by_source.get(index, ()))
+            if any(item.taken_from_item_id for item in step.item_creations):
+                step.split_subject_id = action.subject_item_id or action.item_id
+                if outcome.npc_response == "accepted":
+                    step.split_actor_id = action.requested_actor_id
             step.source_action_index = index
             steps.append(step)
 

@@ -27,7 +27,7 @@ from app.models.character import CharacterCreate
 from app.models.entity import EntityCreate, EntityType
 from app.models.location import LocationCreate
 from app.models.turn_authority import TurnAuthority
-from app.services.action_item_creation import return_units, take_units
+from app.services.action_item_creation import check_unit_sources, return_units, take_units
 from app.services.entity_identity import identity_key
 from app.services.item_state_authority import load_item_states
 from app.services.item_content_authority import revealed_item_contents
@@ -173,6 +173,10 @@ class TurnOutcomeMaterializer:
         from app.db.repositories.scene_repo import SceneRepository
         location_id = await SceneRepository(self._session).get_location_id(
             authority.target_scene_id
+        )
+        await check_unit_sources(
+            self._session, authority.campaign_id, authority.player_character_id, location_id,
+            (item for item in authority.allowed_new_items if item.reserved_item_id is None),
         )
         for introduction in authority.allowed_new_items:
             if introduction.reserved_item_id is not None:
