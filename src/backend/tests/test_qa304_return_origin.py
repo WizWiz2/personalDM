@@ -79,3 +79,22 @@ def test_native_return_selects_an_earlier_departure_without_a_catalog_destinatio
     assert contract.actions[1].destination_location_id is None
     with pytest.raises(ValidationError, match="earlier movement"):
         wire.model_validate({"summary": "Возвращаюсь.", "actions": [back]})
+
+
+def test_round_trip_stays_local_when_the_departure_has_no_resolved_destination():
+    from app.services.player_intent_interpreter import PlayerIntentInterpreter
+
+    draft = PlayerIntentContractDraft.model_validate({
+        "summary": "Пройти за мелом, вернуться и сделать отметку.",
+        "actions": [
+            {"action_type": "movement", "intent": "Подойти к мелу.",
+             "destination_location": "У стола", "place": "unresolved"},
+            {"action_type": "movement", "intent": "Вернуться.", "return_to_action_index": 0},
+            {"action_type": "interaction", "intent": "Сделать отметку."},
+        ],
+    })
+    PlayerIntentInterpreter._check_places(draft, {})
+    contract = normalize_intent_draft(draft, draft.summary)
+    assert len(contract.actions) == 3
+    assert all(a.action_type == "interaction" and a.return_to_action_index is None for a in contract.actions)
+    assert not any(a.destination_location_id or a.destination_location for a in contract.actions)

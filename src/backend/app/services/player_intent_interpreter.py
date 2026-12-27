@@ -759,8 +759,20 @@ class PlayerIntentInterpreter:
     @staticmethod
     def _check_places(draft, references, catalog=None):
         """Deterministic ID check of the typed place choice; no fuzzy matching decides identity."""
-        for action in draft.actions:
-            if action.action_type != "movement" or action.return_to_action_index is not None:
+        local_moves = set()
+        for index, action in enumerate(draft.actions):
+            if action.action_type != "movement":
+                continue
+            if action.return_to_action_index is not None:
+                # A round trip within this scene has no cross-scene origin.
+                # Keep both acts local, including chained returns. Malformed
+                # references still fail the earlier wire check.
+                if action.return_to_action_index in local_moves:
+                    action.action_type = "interaction"
+                    action.return_to_action_index = None
+                    action.destination_location = None
+                    action.place = None
+                    local_moves.add(index)
                 continue
             # An exact engine-owned route label outranks a model's "new" choice.
             routes = [key for key, place in (catalog or {}).items()
@@ -772,6 +784,7 @@ class PlayerIntentInterpreter:
                 reference != "new" and reference.removeprefix("new_in:") not in references
             ):
                 # An unclear endpoint creates no topology and moves nobody (ban 4).
+                local_moves.add(index)
                 action.action_type = "interaction"
                 action.destination_location = None
                 action.place = None
