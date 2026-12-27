@@ -208,23 +208,43 @@ class ActionPlanCompiler:
             ))
         return TurnOutcomeDecision(action_outcomes=outcomes, resolution="sequence")
 
-    async def resident_slots(self, campaign_id: UUID) -> list[tuple[str, str, bool]]:
-        """Typed resident slots here and in the places containing here: (location ID, role, filled)."""
+    async def resident_slots(self, campaign_id: UUID, contract: PlayerIntentContract) -> list[tuple[str, str, bool]]:
+        """Only the final destination can supply a keeper after travel."""
+        moves = [a for a in contract.actions if a.action_type == "movement"]
+        if moves and not moves[-1].destination_location_id and moves[-1].return_to_action_index is None:
+            return []  # A new destination has no persisted slot yet.
         _scene_id, state, locations = await self._world(campaign_id)
         by_id = {item.id: item for item in locations}
+        cursor = state.location_id
+        origins = {}
+        for index, action in enumerate(contract.actions):
+            origins[index] = cursor
+            if action.action_type == "movement":
+                cursor = (origins.get(action.return_to_action_index)
+                          if action.return_to_action_index is not None else action.destination_location_id)
+        roles = {}
+        place = by_id.get(cursor)
+        visited = set()
+        while place is not None and place.id not in visited:
+            visited.add(place.id)
+            role = (place.custom_fields or {}).get("resident_role")
+            if role:
+                roles[str(place.id)] = role
+            if moves:
+                break
+            place = by_id.get(place.parent_location_id)
+        if not roles:
+            return []
         holders = {
             json.loads(row or "{}").get("slot_id")
             for row in (await self._session.execute(
-                select(Entity.custom_fields).where(Entity.entity_type == "character")
+                select(Entity.custom_fields).where(
+                    Entity.campaign_id == str(campaign_id), Entity.entity_type == "character",
+                    Entity.status != "inactive",
+                )
             )).scalars()
         }
-        slots, place = [], by_id.get(state.location_id)
-        while place is not None:
-            role = (place.custom_fields or {}).get("resident_role")
-            if role:
-                slots.append((str(place.id), role, str(place.id) in holders))
-            place = by_id.get(place.parent_location_id)
-        return slots
+        return [(key, role, key in holders) for key, role in roles.items()]
 
     async def missing_destination_profiles(
         self,

@@ -395,7 +395,14 @@ class TurnIntentPlanningPipeline:
                 *world_context[1:],
             ]
 
-        resident_slots = await self._compiler.resident_slots(campaign_id)
+        resident_slots = None
+
+        async def outcome_slots():
+            nonlocal resident_slots
+            if resident_slots is None:
+                resident_slots = await self._compiler.resident_slots(campaign_id, contract)
+            return resident_slots
+
         # A due world initiative rides the outcome call even on known-route travel.
         world_due = bool(momentum.get("pressure_due") and momentum.get("sources"))
         decision = None
@@ -477,7 +484,7 @@ class TurnIntentPlanningPipeline:
                 user_input,
                 contract,
                 force_introduce_contact=director.forced_introduce_contact,
-                resident_slots=resident_slots,
+                resident_slots=await outcome_slots(),
                 initiative=(persona.initiative, momentum),
                 master_block=outcome_master_block(persona, list(director.moves)),
                 destination_cast=await self._destination_cast(campaign_id, contract, names),
@@ -497,6 +504,7 @@ class TurnIntentPlanningPipeline:
                 user_input,
                 contract,
                 force_introduce_contact=True,
+                resident_slots=await outcome_slots(),
                 known_cast=known_cast,
                 fact_slots=fact_slots,
                 relations=relations,
@@ -542,7 +550,7 @@ class TurnIntentPlanningPipeline:
                 # the human's frozen acts and the authoritative world unchanged.
                 decision = await self._outcomes.resolve(
                     selection, world_context, user_input, contract,
-                    resident_slots=resident_slots,
+                    resident_slots=await outcome_slots(),
                     initiative=(persona.initiative, momentum),
                     master_block=outcome_master_block(persona, list(director.moves)),
                     destination_cast=await self._destination_cast(campaign_id, contract, names),

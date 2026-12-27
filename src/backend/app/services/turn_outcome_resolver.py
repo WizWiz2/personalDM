@@ -660,6 +660,7 @@ def _outcome_wire_model(
     addressee_elsewhere: bool = False,
     resident_slots: list[str] | None = None,
     required_slot: str | None = None,
+    new_destination_contact: bool = False,
     handoff_states=None,
     controlled_id: str | None = None,
     present_ids: set[str] | None = None,
@@ -834,6 +835,13 @@ def _outcome_wire_model(
             resident_slot=(Literal[tuple(resident_slots)], ...) if resident_slots else (type(None), None),
         )
 
+    if movement_indices and (resident_slots or new_destination_contact):
+        # No encounter at the destination until the last trip actually succeeds.
+        IndexedNpcIntroductionDraft = create_model(
+            "DestinationEncounter", __base__=IndexedNpcIntroductionDraft,
+            after_action_index=(Literal[max(movement_indices)], max(movement_indices)),
+        )
+
     if required_slot:
         # An unfilled resident slot of this place: its keeper is introduced now.
         IndexedNpcIntroductionDraft = create_model(
@@ -920,7 +928,7 @@ def _outcome_wire_model(
         action_model = reduce(or_, variants)
 
     introduction_cap = (
-        (1 if required_slot else 4 if resident_slots or not movement_indices else 0)
+        (1 if required_slot else 4 if resident_slots or not movement_indices or new_destination_contact else 0)
         if allow_introductions else 0
     )
     def ignore_unbound_selection(value, handler):
@@ -1611,11 +1619,16 @@ class TurnOutcomeResolver:
                 identity_key(name) == identity_key(contract.addressed_character_name or "")
                 for name in (known_cast or {}).values()
             )
-            slots = resident_slots or []
+            moves = [a for a in contract.actions if a.action_type == "movement"]
+            new_place = bool(moves and moves[-1].destination_location_id is None
+                             and moves[-1].return_to_action_index is None)
+            slots = [] if new_place else resident_slots or []
+            new_contact = (new_place and contract.addressed_response_requested
+                           and not (existing_addressee or addressee_elsewhere))
             required_slot = next(
                 (slot_id for slot_id, _role, filled in slots if not filled),
                 None,
-            ) if seeks_contact_or_presence(contract) and not (existing_addressee or addressee_elsewhere) else None
+            ) if not moves and seeks_contact_or_presence(contract) and not (existing_addressee or addressee_elsewhere) else None
             response_model = _outcome_wire_model(
                 len(contract.actions),
                 known_cast=known_cast,
@@ -1660,6 +1673,7 @@ class TurnOutcomeResolver:
                 )),
                 resident_slots=[slot_id for slot_id, _role, _filled in slots],
                 required_slot=required_slot,
+                new_destination_contact=new_contact,
                 movement_indices={
                     index
                     for index, action in enumerate(contract.actions)
