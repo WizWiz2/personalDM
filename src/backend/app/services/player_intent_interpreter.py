@@ -21,7 +21,12 @@ from app.services.linguistic_intent_analyzer import (
     LinguisticIntentAnalyzer,
     LinguisticParserUnavailable,
 )
-from app.services.planning_context import action_reference_catalog, intent_reference_context
+from app.services.planning_context import (
+    action_reference_catalog,
+    controlled_id as _controlled_id,
+    intent_item_catalog,
+    intent_reference_context,
+)
 from app.services.provider_request_timing import local_span, measured_local, model_schema_json
 from app.services.role_model_router import RoleModelRouter, RoleModelSelection
 from app.services.turn_performance import reason_scope
@@ -80,7 +85,9 @@ ordered actions of their own types — never collapse "запишу X, пото�
 and never drop the later act because an earlier act dominates the sentence. Connectives alone are
 not proof of multiplicity; a commitment the human actually stated is.
 Success and blockers are resolved only AFTER this extraction, including for known impossible attempts.
-Inventory: take/drop/place/give/reposition with exact contextual IDs; give also needs inventory_target_id.
+Inventory: use the exact item reference in this turn's catalog; give also needs inventory_target_id.
+The catalog tracks individual objects, not all possible supplies. Preparing fresh objects is
+item_creation followed by produced_item_action_index and ordinal, even if older examples exist.
 For a recipient first met in this input, choose give with npc:1 through npc:4 in order of
 introduction. Placement detail describes a physical surface, never a recipient.
 For an observation, reading or interaction with one existing item, bind subject_item_id to its
@@ -344,14 +351,6 @@ class _IntentWire(PlayerIntentContractDraft):
 _IntentWire.__name__ = "PlayerIntentContractDraft"
 
 
-def _controlled_id(context_messages: list[ChatMessage]) -> str | None:
-    return next((
-        line.removeprefix("Controlled character:").strip()
-        for message in context_messages for line in message.content.splitlines()
-        if line.startswith("Controlled character:")
-    ), None)
-
-
 def stated_act_wire(wire, acts: tuple[str, ...]):
     """Every stated own act names its covering entry; the schema makes that entry exist."""
     entries = create_model("StatedActEntries", __config__=ConfigDict(extra="forbid"), **{
@@ -365,21 +364,44 @@ def stated_act_wire(wire, acts: tuple[str, ...]):
 @measured_local("schema.intent")
 def _intent_wire_model(context_messages: list[ChatMessage], references: dict[str, str] | None = None,
                        visited: tuple[str, ...] = ()):
-    owned = action_reference_catalog(context_messages, "Player-owned items:")
-    objects = action_reference_catalog(context_messages, "Objects physically here:")
-    registered = action_reference_catalog(context_messages, "Registered items:")
-    objects = {**registered, **objects}
     people = action_reference_catalog(context_messages, "Physically present characters:")
     controlled_id = _controlled_id(context_messages)
+    catalog = intent_item_catalog(context_messages)
+    if catalog is None:
+        # Older contexts only have UUID lists.
+        owned = set(action_reference_catalog(context_messages, "Player-owned items:"))
+        objects = set(action_reference_catalog(context_messages, "Registered items:"))
+        objects.update(action_reference_catalog(context_messages, "Objects physically here:"))
+    else:
+        owned = {str(item.item_id) for item in catalog.values() if item.owner_id and str(item.owner_id) == controlled_id}
+        objects = {str(item.item_id) for item in catalog.values()} - owned
+
+    def item_choice(ids):
+        # Expose compact, scoped labels to the model. The frozen contract
+        # always receives a verified UUID, including for legacy responses.
+        allowed = Literal[tuple(sorted(ids))]
+        if not catalog:
+            return allowed
+        lookup = {ref: str(item.item_id) for ref, item in catalog.items() if str(item.item_id) in ids}
+        return Annotated[allowed, BeforeValidator(
+            lambda value: lookup.get(str(value), value), json_schema_input_type=Literal[tuple(lookup)],
+        )]
+
     controlled_name = people.get(controlled_id)
     # Legacy/unit contexts may omit catalogs. Production always publishes these sections.
-    if not owned and not objects and not people and not references:
+    if catalog is None and not owned and not objects and not people and not references:
         return _IntentWire
     refs = tuple(references or ())
     movement = create_model("ReferencedMovement", __base__=_MovementWire, place=(
         Literal[refs + tuple(f"new_in:{key}" for key in refs) + ("new", "unresolved")], ...))
-    variants = [movement, _SequenceReturnWire, _TimeWire, _ProducedInventoryWire, _SpeechWire, _DelegatedWire,
-                _LocalActionWire]
+    items = item_choice(owned | objects) if owned or objects else None
+    speech, local = _SpeechWire, _LocalActionWire
+    if items or catalog is not None:
+        subject = items | None if items else type(None)
+        local = create_model("ReferencedLocalAction", __base__=local, subject_item_id=(subject, None))
+        if catalog is not None:
+            speech = create_model("ReferencedSpeech", __base__=speech, subject_item_id=(subject, None))
+    variants = [movement, _SequenceReturnWire, _TimeWire, _ProducedInventoryWire, speech, _DelegatedWire, local]
     if visited:
         # Going back is a choice among places that already had a scene, never a new twin (replay15 r10).
         variants[:1] = [
@@ -387,30 +409,26 @@ def _intent_wire_model(context_messages: list[ChatMessage], references: dict[str
                          place=(Literal[visited], ...)),
             create_model("OnwardMovement", __base__=movement, returns_to_earlier_scene=(Literal[False], ...)),
         ]
-    if owned or objects:
-        items = Literal[tuple(sorted(owned.keys() | objects.keys()))]
-        variants[-1] = create_model("ReferencedLocalAction", __base__=_LocalActionWire,
-                                    subject_item_id=(items | None, None))
+    if items:
         variants.append(create_model("ReferencedPropertyAction", __base__=_PropertyActionWire,
                                      subject_item_id=(items, ...)))
-    if owned or objects:
         variants.append(create_model(
             "ReferencedInventoryAction", __base__=_InventoryWire,
-            item_id=(Literal[tuple(sorted(owned.keys() | objects.keys()))], ...),
+            item_id=(items, ...),
         ))
     recipients = people.keys() - {controlled_id}
     if owned and controlled_id:
         variants.append(create_model(
             "ReferencedGiveAction", __base__=_GiveWire,
             actor_id=(Literal[(controlled_id,)] if controlled_id else str, ...),
-            item_id=(Literal[tuple(sorted(owned))], ...),
+            item_id=(item_choice(owned), ...),
             inventory_target_id=(Literal[(*sorted(recipients), *get_args(LocalNpcRef))], ...),
         ))
     if objects and recipients:
         variants.append(create_model(
             "ReferencedRequestedGiveAction", __base__=_GiveWire,
             actor_id=(Literal[tuple(sorted(recipients))], ...),
-            item_id=(Literal[tuple(sorted(objects))], ...),
+            item_id=(item_choice(objects), ...),
             inventory_target_id=(Literal[tuple(sorted(people))], ...),
         ))
     if people:

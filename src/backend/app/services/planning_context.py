@@ -1,6 +1,7 @@
 import json
 from uuid import UUID
 
+from app.models.item_state import ItemStateSnapshot
 from app.models.turn import ChatMessage
 from app.services.prompt_policy import CURRENT_PROMPT_POLICY
 
@@ -72,7 +73,16 @@ def intent_reference_context(messages: list[ChatMessage]) -> str:
         "Registered items:",
         "Controlled character:",
     )
+    catalog = intent_item_catalog(messages)
+    if catalog is not None:
+        prefixes = ("Location path:", "World time:", "Physically present characters:", "Controlled character:")
     lines = [line for line in context.splitlines() if line.startswith(prefixes)]
+    if catalog:
+        lines.append("[ITEM REFERENCES: held by player / here unowned / other registered]")
+        for ref, item in catalog.items():
+            facts = item.model_dump(include={"name", "quantity", "placement_detail", "owner_name",
+                                             "location_name", "owner_location_name"}, exclude_none=True)
+            lines.append(ref + " " + json.dumps(facts, ensure_ascii=False, separators=(",", ":")))
     return "\n".join(lines) if lines else context
 
 
@@ -80,6 +90,8 @@ def action_reference_catalog(messages: list[ChatMessage], prefix: str) -> dict[s
     """Read UUID/name pairs from engine-owned reference lines, never from player prose."""
     references: dict[str, str] = {}
     for message in messages:
+        if message.role != "system":
+            continue
         for line in message.content.splitlines():
             if not line.startswith(prefix):
                 continue
@@ -101,8 +113,6 @@ ITEM_POSITIONS_HEADER = "[CURRENT ITEM POSITIONS — executor-owned, override ol
 
 def item_reference_states(messages: list[ChatMessage]):
     """Read engine-owned JSON snapshots; None distinguishes absent legacy catalogs."""
-    from app.models.item_state import ItemStateSnapshot
-
     states = None
     for message in messages:
         if message.role != "system":
@@ -118,6 +128,33 @@ def item_reference_states(messages: list[ChatMessage]):
                     continue
                 states.append(ItemStateSnapshot.model_validate(json.loads(line)))
     return states
+
+
+def controlled_id(messages: list[ChatMessage]) -> str | None:
+    return next((
+        line.removeprefix("Controlled character:").strip()
+        for message in messages if message.role == "system" for line in message.content.splitlines()
+        if line.startswith("Controlled character:")
+    ), None)
+
+
+def intent_item_catalog(messages: list[ChatMessage]) -> dict[str, ItemStateSnapshot] | None:
+    """One local reference per live snapshot. Other items remain addressable for travel attempts."""
+    states = item_reference_states(messages)
+    if states is None:
+        return None
+    player = controlled_id(messages)
+    here = action_reference_catalog(messages, "Objects physically here:")
+    catalog = {}
+    for index, state in enumerate(states, start=1):
+        if state.owner_id and str(state.owner_id) == player:
+            scope = "held"
+        elif state.owner_id is None and str(state.item_id) in here:
+            scope = "here"
+        else:
+            scope = "other"
+        catalog[f"{scope}:{index}"] = state
+    return catalog
 
 
 def outcome_reference_context(messages: list[ChatMessage]) -> str:
