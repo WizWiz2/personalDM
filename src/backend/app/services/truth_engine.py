@@ -8,6 +8,8 @@ from uuid import UUID
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.db.action_sequence_table import ActionStep
+from app.db.scene_transition_table import SceneTransition
 from app.db.repositories.event_repo import EventRepository
 from app.db.tables import Entity, Event
 from app.db.truth_engine_table import (
@@ -195,6 +197,29 @@ class CanonicalEventStore:
             payload=_json_load(record.payload_json, {}),
         )
 
+    async def revert_undone_child_receipts(self, campaign_id: UUID) -> None:
+        """Retire pre-QA414 duplicates by the persisted child transition ID only."""
+        undone_keys = (
+            select("scene_transition:" + SceneTransition.id)
+            .join(ActionStep, ActionStep.transition_id == SceneTransition.id)
+            .where(
+                SceneTransition.campaign_id == str(campaign_id),
+                SceneTransition.status == "undone",
+                SceneTransition.trigger_turn_id.is_(None),
+            )
+        )
+        await self._session.execute(
+            update(TruthEventRecord)
+            .where(
+                TruthEventRecord.campaign_id == str(campaign_id),
+                TruthEventRecord.source_kind == "executor_receipt",
+                TruthEventRecord.source_turn_id.is_(None),
+                TruthEventRecord.status == "active",
+                TruthEventRecord.event_key.in_(undone_keys),
+            )
+            .values(status="reverted", reverted_at=datetime.utcnow())
+        )
+
     async def set_turn_status(
         self,
         campaign_id: UUID,
@@ -296,7 +321,9 @@ class WorldReducer:
         )
 
     async def rebuild(self, campaign_id: UUID) -> WorldRebuildResult:
-        """Rebuild TE2 projections only; canonical events/types/evidence remain untouched."""
+        """Reconcile legacy inclusion before replay, retaining every audit row."""
+        await self._session.flush()
+        await CanonicalEventStore(self._session).revert_undone_child_receipts(campaign_id)
         event_ids = select(TruthEventRecord.event_id).where(
             TruthEventRecord.campaign_id == str(campaign_id)
         )

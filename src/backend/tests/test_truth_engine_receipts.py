@@ -12,7 +12,9 @@ from app.db.repositories.entity_repo import EntityRepository
 from app.db.repositories.location_repo import LocationRepository
 from app.db.repositories.scene_repo import SceneRepository
 from app.db.repositories.turn_repo import TurnRepository
-from app.db.tables import Entity, Event, Item
+from app.db.action_sequence_table import ActionStep
+from app.db.tables import Character, Entity, Event, Item
+from app.services.truth_engine import WorldReducer
 from app.db.truth_engine_table import FluentAssertion, SemanticType, TruthEventRecord
 from app.models.campaign import CampaignCreate, CampaignUpdate
 from app.models.character import CharacterCreate
@@ -243,27 +245,39 @@ async def test_applied_movement_publishes_receipt_once_and_seeds_baseline(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["standalone", "compound", "legacy_duplicate"])
 async def test_turn_undo_reverts_receipt_but_preserves_event_history_and_baseline(
-    db_session: AsyncSession,
+    db_session: AsyncSession, mode: str,
 ):
     campaign_id, hall, room, hero, source, user = await _movement_world(db_session)
     turns = TurnRepository(db_session)
     executor = SceneTransitionExecutor(db_session)
-    transition = await executor.apply(
-        campaign_id,
-        source.id,
-        user.id,
-        SceneTransitionPlan(
-            required=True,
-            transition_type="location_transition",
-            destination_location=room.canonical_name,
-            destination_parent_location="Tavern",
-            scene_title="Room",
-            reason="Structured movement receipt undo test.",
-        ),
+    plan = SceneTransitionPlan(
+        required=True, transition_type="location_transition",
+        destination_location=room.canonical_name, destination_parent_location="Tavern",
+        scene_title="Room", reason="Structured movement receipt undo test.",
     )
+    if mode != "standalone":
+        step = ActionStepPlan(
+            action_type="movement", intent=user.content, resolution="auto_success",
+            safe_mundane=True, observable_outcome="Arrived", transition=plan,
+        )
+        plan = TurnPlan(
+            player_intent=user.content, resolution="sequence",
+            action_sequence=ActionSequencePlan(summary=user.content, steps=[step]),
+        ).scene_transition
+    transition = await executor.apply(campaign_id, source.id, user.id, plan)
     assert transition is not None
     assert await executor.mark_applied(transition.transition_id)
+    if mode == "legacy_duplicate":
+        # Pre-QA414 builds also published the child as an unowned standalone receipt.
+        from app.db.scene_transition_table import SceneTransition
+
+        child_id = (await db_session.scalars(select(ActionStep.transition_id))).one()
+        child = await db_session.get(SceneTransition, child_id)
+        duplicate = await StructuredReceiptEventCompiler(db_session)._transition_event(child)
+        assert duplicate.source_turn_id is None
+        await WorldReducer(db_session).append_and_reduce(campaign_id, duplicate)
     assistant = await turns.create(
         campaign_id,
         TurnCreate(
@@ -296,6 +310,12 @@ async def test_turn_undo_reverts_receipt_but_preserves_event_history_and_baselin
             )
         ).scalars().all()
     )
+    if mode == "legacy_duplicate":
+        extra = [r for r in records if r.event_key == duplicate.event_key]
+        assert len(extra) == 1 and extra[0].status == "reverted"
+        records.remove(extra[0])
+    player = await db_session.get(Character, str(hero.id))
+    assert player.current_location_id == str(hall.id)
     assert len(records) == 2
     baseline, movement = records
     assert baseline.status == "active"

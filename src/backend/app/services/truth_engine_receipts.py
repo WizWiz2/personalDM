@@ -44,6 +44,14 @@ class StructuredReceiptEventCompiler:
         if transition.detector == "compound_action_executor":
             return await self._compile_sequence(transition)
 
+        # Child transitions have a bridge but their only receipt is the ordered
+        # action step. Publishing here would precede the sequence baseline and
+        # create a second, unowned event that survives undo.
+        if transition.trigger_turn_id is None and await self._session.scalar(
+            select(ActionStep.id).where(ActionStep.transition_id == transition.id).limit(1)
+        ):
+            return []
+
         await self._seed_transition_baseline(transition)
         event = await self._transition_event(transition)
         result = await self._reducer.append_and_reduce(UUID(transition.campaign_id), event)
