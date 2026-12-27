@@ -118,6 +118,34 @@ class AuthorityNarrationPipeline:
         return annotated
 
     @staticmethod
+    def _repair_body(patch: str, before: str, after: str = "") -> str:
+        """A replacement can echo its context. Only trim exact complete edges.
+
+        Leave intentional repeats inside the patch and elsewhere in the draft
+        untouched. Never change the bytes already published to the player.
+        """
+        body, left, right = patch.strip(), before.rstrip(), after.lstrip()
+        # Match whole sentence ranges, including multi-sentence openings.
+        for start in range(max(0, len(left) - len(body)), len(left)):
+            if start and (
+                not left[start - 1].isspace()
+                or not left[:start].rstrip().endswith((".", "!", "?", "…"))
+            ):
+                continue
+            overlap = left[start:]
+            if body.startswith(overlap) and body[len(overlap):len(overlap) + 1].isspace():
+                body = body[len(overlap):].lstrip()
+                break
+        for end in range(min(len(right), len(body)), 0, -1):
+            if end < len(right) and not right[end].isspace():
+                continue
+            if (right[end - 1] in ".!?…" and body.endswith(right[:end])
+                    and body[:-end].rstrip().endswith((".", "!", "?", "…"))):
+                body = body[:-end].rstrip()
+                break
+        return body
+
+    @staticmethod
     def _merge_continuation(prefix: str, continuation: str) -> str:
         if not prefix:
             return continuation
@@ -619,7 +647,7 @@ class AuthorityNarrationPipeline:
             except LLMProviderError as exc:
                 return await recover(f"{reason}; narrowed narrator failed: {exc}", attempts + 1, run)
             if opening:
-                text = f"{opening} {text.strip()}"
+                text = f"{opening} {self._repair_body(text, opening)}"
             if not (foreign_script_intrusions(text, script_references) or leaked_meta_lines(text)
                     or await self._repeats(campaign_id, text)):
                 result = await check_candidate(
@@ -716,9 +744,6 @@ class AuthorityNarrationPipeline:
             try:
                 if early is not None:
                     _before, replacement, early_result, repair_telemetry, early_check_telemetry = early
-                    start = draft.index(fragment)
-                    repaired = draft[:start] + replacement + draft[start + len(fragment):]
-                    replaced_span = (start, start + len(replacement))
                     repaired_beat = None
                 elif fragment:
                     messages = [*narrator_messages, ChatMessage(role="user", content=(
@@ -733,10 +758,6 @@ class AuthorityNarrationPipeline:
                     replacement = patch.replacement.strip()
                     if not replacement:
                         raise LLMProviderError("Sentence repair returned empty prose")
-                    start = draft.index(fragment)
-                    repaired = draft[:start] + replacement + draft[start + len(fragment):]
-                    # Every other sentence already passed: only the replacement is checked again.
-                    replaced_span = (start, start + len(replacement))
                     repaired_beat, repair_telemetry = None, self.last_telemetry
                 else:
                     opening = opening_of(draft)
@@ -753,9 +774,16 @@ class AuthorityNarrationPipeline:
                         diagnostic_reason="repair_narration",
                     )
                     if opening:
-                        repaired = f"{opening} {repaired.strip()}"
+                        repaired = f"{opening} {self._repair_body(repaired, opening)}"
                         # The opening already passed and was shown: only the continuation is judged.
                         replaced_span = (len(opening) + 1, len(repaired))
+                if fragment:
+                    before, _, after = draft.partition(fragment)
+                    body = self._repair_body(replacement, before, after)
+                    if body != replacement:
+                        early_result = None  # validate the actual span after removing the echo
+                    repaired = before + body + after
+                    replaced_span = (len(before), len(before) + len(body))
             except (LLMProviderError, ValueError) as exc:
                 return await narrow(f"repair narrator failed: {type(exc).__name__}: {exc}", 1,
                                     opening=opening_of(draft))

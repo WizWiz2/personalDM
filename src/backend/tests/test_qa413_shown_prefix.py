@@ -140,3 +140,35 @@ async def test_repair_opening_is_visible_while_the_last_sentence_is_still_pendin
     result, shown, _ = await _run(db_session, ["Рэт говорит: «Я вхожу». Рэт выбирает стул."])
     assert shown[0] == OPENING
     assert result.text == OPENING + " Дежурный ждёт ответа."
+
+
+@pytest.mark.asyncio
+async def test_retry_returning_the_visible_opening_publishes_it_once(db_session):
+    answer = OPENING + " У двери скрипит ступенька."
+    result, shown, _ = await _run(db_session, [DRAFT, answer])
+    assert shown and all(result.text.startswith(part) for part in shown)
+    assert result.text == answer
+
+
+@pytest.mark.asyncio
+async def test_sentence_patch_does_not_reinsert_adjacent_verified_context(db_session, monkeypatch):
+    before = OPENING + " В комнате холодно."
+    after = " На столе лежит письмо."
+    replacement = "За дверью слышен шум."
+    original = _HeroRejectingRouter.generate_json
+
+    async def patch_with_context(self, provider, selection, messages, **kwargs):
+        if kwargs["response_model"].__name__ == "NarrationSentenceRepair":
+            return {"replacement": before + " " + replacement + after}
+        return await original(self, provider, selection, messages, **kwargs)
+
+    monkeypatch.setattr(_HeroRejectingRouter, "generate_json", patch_with_context)
+    draft = before + " Рэт входит в комнату." + after
+    result, shown, _ = await _run(db_session, [draft])
+    assert shown and all(result.text.startswith(part) for part in shown)
+    assert result.text == before + " " + replacement + after
+
+
+def test_repeat_inside_the_body_and_fragments_of_other_sentences_are_not_edits():
+    text = "Шаг. Шаг. Он ищет ключ."
+    assert AuthorityNarrationPipeline._repair_body(text, "Ещё шаг. ", " ключ.") == text
