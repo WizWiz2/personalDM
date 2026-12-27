@@ -166,8 +166,6 @@ class ActionPlanCompiler:
         by_id = {item.id: item for item in locations}
         cursor = (state.location_id, None)
         outcomes = []
-        newcomer_handoffs: list[NewcomerItemHandoff] = []
-        met = [npc.local_ref for npc in decision.npc_introductions if not npc.sent_for]
         origins = {}
         for index, action in enumerate(contract.actions):
             origins[index] = cursor
