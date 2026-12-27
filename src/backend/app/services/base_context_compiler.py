@@ -620,6 +620,7 @@ class ContextCompiler:
             participant_character_ids: list[str] = []
             participant_belief_ids: list[str] = []
             participant_item_ids: list[str] = []
+            present_by_id = {character.id: character for character in scene_characters}
             held = {} if actor_mode else {
                 character.id: self._belief_window(await self._belief_repo.get_for_character(character.id, active_only=True))
                 for character in scene_characters
@@ -678,10 +679,11 @@ class ContextCompiler:
                     ):
                         participant_package += f"{header}:\n" if group else ""
                         for belief in group:
-                            # A line heard from someone absent stays theirs, never the next speaker's.
+                            # A listener's memory keeps its source even with both parties present.
                             speaker = getattr(belief, "source_character_id", None)
-                            source = (speaker not in held and speaker
-                                      and await self._entity_repo.get_by_id(speaker))
+                            source = None
+                            if speaker and speaker != character.id:
+                                source = present_by_id.get(speaker) or await self._entity_repo.get_by_id(speaker)
                             heard = f"heard from {source.canonical_name}: " if source else ""
                             line = getattr(belief, "proposition", None) or (
                                 f"{belief.subject} {belief.predicate} {belief.object_value or ''}"

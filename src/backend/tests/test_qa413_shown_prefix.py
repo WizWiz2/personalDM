@@ -48,9 +48,10 @@ class _Narrator:
             yield word + " "
 
 
-async def _run(db_session, answers):
-    cid = uuid4()
-    await CampaignRepository(db_session).create(cid, CampaignCreate(name="Shown prefix"))
+async def _run(db_session, answers, *, cid=None, hero=None):
+    if cid is None:
+        cid = uuid4()
+        await CampaignRepository(db_session).create(cid, CampaignCreate(name="Shown prefix"))
     user = await TurnRepository(db_session).create(cid, TurnCreate(role="user", content="Стучу в дверь."))
     await db_session.commit()
     narrator_selection = _selection(cid)
@@ -67,7 +68,7 @@ async def _run(db_session, answers):
             campaign_id=cid, trigger_turn_id=user.id, scene_id=None,
             narrator_messages=[ChatMessage(role="system", content="Narrate")],
             narrator_selection=narrator_selection,
-            authority=TurnAuthority(campaign_id=cid, trigger_turn_id=user.id, player_character_name="Рэт",
+            authority=TurnAuthority(campaign_id=cid, trigger_turn_id=user.id, player_character_name="Рэт", player_character_id=hero,
                                     player_input="Стучу в дверь.", scene_disposition="stay",
                                     observable_consequences=["На стук дверь открывает дежурный."]),
         )
@@ -172,3 +173,22 @@ async def test_sentence_patch_does_not_reinsert_adjacent_verified_context(db_ses
 def test_repeat_inside_the_body_and_fragments_of_other_sentences_are_not_edits():
     text = "Шаг. Шаг. Он ищет ключ."
     assert AuthorityNarrationPipeline._repair_body(text, "Ещё шаг. ", " ключ.") == text
+
+
+@pytest.mark.asyncio
+async def test_a_stored_player_quote_cannot_return_as_a_new_npc_monologue(db_session):
+    from app.db.repositories.belief_repo import BeliefRepository
+    from app.models.belief import BeliefCreate
+    from tests.test_qa219_regressions import _world
+
+    cid, _, _, hero, npc, _, _ = await _world(db_session)
+    quote = "У вас в руках мой конверт. Я оставил его ночью в каюте."
+    await BeliefRepository(db_session).create(BeliefCreate(
+        character_id=npc, source_character_id=hero, proposition=f"Спрашиваю: «{quote}»", status="known",
+    ))
+    draft = f"Дежурный отвечает: «{quote}» Он вздыхает."
+    reply = "Дежурный отвечает: «Я нашёл его на палубе»."
+    result, shown, narrator = await _run(db_session, [draft, reply], cid=cid, hero=hero)
+    assert result.text == reply and result.beat is None
+    assert len(narrator.calls) == 2
+    assert shown and all(reply.startswith(prefix) for prefix in shown)

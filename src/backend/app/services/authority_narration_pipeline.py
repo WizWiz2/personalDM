@@ -27,7 +27,7 @@ from app.providers.llm_provider import (
     LLMProviderTruncatedError,
 )
 from app.services import provisional_narration
-from app.services.actor_turn_authority_guard import _word_key, segment_actor_response
+from app.services.actor_turn_authority_guard import _word_key, segment_actor_response, speech_spans
 from app.services.json_field_stream import JsonStringFieldStream
 from app.services.llm_usage_tracker import record_decision, record_provider_telemetry
 from app.services.narration_meta_guard import leaked_meta_lines
@@ -364,15 +364,30 @@ class AuthorityNarrationPipeline:
         })
         return failure
 
-    async def _repeats(self, campaign_id: UUID, prose: str) -> list[str]:
-        """Sentences equal (up to case/punctuation) to a line an NPC already said: its scribe ledger."""
-        said = {_word_key(line) for line in (await self._session.execute(
-            select(Belief.proposition).join(Entity, Entity.id == Belief.source_character_id)
+    async def _speech_history(self, campaign_id: UUID, authority: TurnAuthority):
+        """One immutable snapshot for the preview, draft and all repairs of this turn."""
+        rows = await self._session.execute(
+            select(Belief.proposition, Belief.source_character_id)
+            .join(Entity, Entity.id == Belief.source_character_id)
             .where(Entity.campaign_id == str(campaign_id), Belief.is_current.is_(True))
-        )).scalars()}
+        )
+        said, player_quotes = set(), set()
+        for line, source_id in rows:
+            said.add(_word_key(line))
+            if source_id == str(authority.player_character_id):
+                # A player's contribution may include a stage direction outside the
+                # quote. Match the complete speech, not a common sentence within it.
+                player_quotes.update(span for span in speech_spans(line)
+                                     if span not in authority.player_input and len(candidate_sentences(span)) > 1)
+        return said, player_quotes
+
+    @staticmethod
+    def _repeats(prose: str, said: set[str], player_quotes: set[str], *, preview: bool = False) -> list[str]:
         repeats = [line for line in segment_actor_response(prose, max_segments=80)
                    if _word_key(line) in said]
-        if repeats:
+        repeats.extend(span for span in speech_spans(prose)
+                       if span in player_quotes and span not in repeats)
+        if repeats and not preview:
             record_decision("repeat", "rejected", {"sentences": repeats})
         return repeats
 
@@ -485,6 +500,10 @@ class AuthorityNarrationPipeline:
                 reason=reason,
             )
 
+        history = await self._speech_history(campaign_id, authority)
+        # A streaming sentence boundary can fall inside a remembered quote.
+        # Wait for its continuation before committing an immutable opening.
+        quote_starts = tuple(candidate_sentences(span)["S0"] for span in history[1])
         script_references = [
             authority.player_input, *authority.present_character_names,
             *authority.allowed_new_npc_names, *authority.object_names,
@@ -555,6 +574,8 @@ class AuthorityNarrationPipeline:
                 # Decoder noise and model notes are caught on the whole draft later; never show them.
                 if stable_for_preview(prefix) and not (
                     foreign_script_intrusions(prefix, script_references) or leaked_meta_lines(prefix)
+                    or prefix.rstrip().endswith(quote_starts)
+                    or self._repeats(prefix, *history, preview=True)
                 ):
                     provisional_narration.publish(trigger_turn_id, prefix)
                     shown[0] = prefix
@@ -649,7 +670,7 @@ class AuthorityNarrationPipeline:
             if opening:
                 text = f"{opening} {self._repair_body(text, opening)}"
             if not (foreign_script_intrusions(text, script_references) or leaked_meta_lines(text)
-                    or await self._repeats(campaign_id, text)):
+                    or self._repeats(text, *history)):
                 result = await check_candidate(
                     text, attempts + 1, (len(opening) + 1, len(text)) if opening else None)
                 if result.verdict == "pass":
@@ -696,7 +717,7 @@ class AuthorityNarrationPipeline:
 
         try:
             beat_failure = self._beat_failure(authority, draft, beat)
-            repeats = await self._repeats(campaign_id, draft)
+            repeats = self._repeats(draft, *history)
             # Foreign-script garbage words are decoder noise, not prose: like a verbatim
             # repeat they disqualify the candidate from the surface, and the repair call
             # is told exactly which words to replace (playtest 2026-10-12: CJK tokens
@@ -789,7 +810,7 @@ class AuthorityNarrationPipeline:
                                     opening=opening_of(draft))
             telemetry = {**telemetry, "repair_generation": repair_telemetry}
             repaired_failure = self._beat_failure(authority, repaired, repaired_beat)
-            repeats = await self._repeats(campaign_id, repaired)
+            repeats = self._repeats(repaired, *history)
             repaired_intrusions = [
                 *foreign_script_intrusions(repaired, script_references), *leaked_meta_lines(repaired)
             ]
