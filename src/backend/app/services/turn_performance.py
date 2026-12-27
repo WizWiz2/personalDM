@@ -33,6 +33,30 @@ class PerformanceTrace:
     dropped_intervals: int = 0
     finished: float | None = None
     status: str = "running"
+    preview_timings: dict[str, float] = field(default_factory=dict)
+    first_chars: int = 0
+    last_chars: int = 0
+    prefix_extended: bool = True
+
+    def record_preview(self, phase: str, *, text: str = "", previous: str = ""):
+        if phase not in self.preview_timings:
+            self.preview_timings[phase] = round((perf_counter() - self.started) * 1000, 2)
+        if text:
+            if self.last_chars:
+                self.prefix_extended &= len(previous) == self.last_chars and text.startswith(previous)
+            else:
+                self.first_chars = len(text)
+            self.last_chars = len(text)
+
+    def preview_summary(self, final: str, last: str | None) -> dict:
+        return {
+            "first_chars": self.first_chars,
+            "last_chars": self.last_chars,
+            "prefix_preserved": (
+                self.prefix_extended and last is not None and len(last) == self.last_chars
+                and final.startswith(last)
+            ) if self.last_chars else None,
+        }
 
     def __post_init__(self):
         self.phases.append(("context", self.started))
@@ -109,6 +133,7 @@ class PerformanceTrace:
             "phases": phases,
             "operations": [dict(row) for row in self.intervals],
             "dropped_intervals": self.dropped_intervals,
+            "preview_timings": dict(self.preview_timings),
         }
 
 

@@ -544,7 +544,11 @@ class PlaytestTraceService:
                 },
             },
             "generation": generation,
-            "timing": {"interactive_seconds": interactive_seconds},
+            "timing": {
+                "interactive_seconds": interactive_seconds,
+                "stage_timings": context.get("stage_timings") or {},
+                "server_preview": context.get("server_preview"),
+            },
             "diagnostics": diagnostics,
         }
 

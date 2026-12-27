@@ -13,8 +13,21 @@ _verified: dict[str, str] = {}
 _outcomes: dict[str, list[str]] = {}
 
 
+def _trace(user_turn_id: UUID):
+    from app.services.llm_usage_tracker import current_usage_context
+
+    context = current_usage_context()
+    if context and str(context.user_turn_id) == str(user_turn_id):
+        return context.performance
+    return None
+
+
 def publish(user_turn_id: UUID, text: str) -> None:
-    _verified[str(user_turn_id)] = text
+    key = str(user_turn_id)
+    previous = _verified.get(key, "")
+    _verified[key] = text
+    if text and (trace := _trace(user_turn_id)):
+        trace.record_preview("provisional_text_ms", text=text, previous=previous)
 
 
 def read(user_turn_id: UUID) -> str | None:
@@ -24,6 +37,8 @@ def read(user_turn_id: UUID) -> str | None:
 def publish_outcome(user_turn_id: UUID, lines: list[str]) -> None:
     if lines:
         _outcomes[str(user_turn_id)] = list(lines)
+        if trace := _trace(user_turn_id):
+            trace.record_preview("provisional_outcome_ms")
 
 
 def read_outcome(user_turn_id: UUID) -> list[str] | None:

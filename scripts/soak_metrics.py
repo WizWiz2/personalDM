@@ -18,12 +18,20 @@ def _cost(events):
 def _performance(turns, usage, jobs):
     paths, initial_paths = Counter(), Counter()
     phases = defaultdict(list)
+    previews = Counter()
     for turn in turns:
         try:
             snapshot = json.loads(turn["context_snapshot"] or "{}")
         except (ValueError, TypeError):
             snapshot = {}
         snapshot = snapshot if isinstance(snapshot, dict) else {}
+        if (turn.get("content") or "").strip():
+            preview = snapshot.get("server_preview")
+            if isinstance(preview, dict):
+                status = {True: "preserved", False: "changed", None: "missing"}
+                previews[status.get(preview.get("prefix_preserved"), "unmeasured")] += 1
+            else:
+                previews["unmeasured"] += 1
         planner = snapshot.get("turn_planner") or {}
         audit = planner.get("telemetry") or {}
         owner = audit.get("outcome_owner") or "unknown"
@@ -55,7 +63,7 @@ def _performance(turns, usage, jobs):
             "missing_durations": sum(call["duration_ms"] is None for call in calls),
         }
     return {"outcome_paths": dict(paths), "initial_paths": dict(initial_paths),
-            "timings": timings, "roles": roles, "jobs": dict(by_job)}
+            "server_preview": dict(previews), "timings": timings, "roles": roles, "jobs": dict(by_job)}
 
 
 def metrics(path: Path, campaign_id: str | None = None) -> dict:

@@ -318,7 +318,7 @@ class TurnSaga:
         generation_run = await self._generation_runs.start_or_resume(campaign_id, user_turn.id)
         await self._generation_lifecycle.start_attempt(generation_run.id)
         await self._session.commit()
-        from app.services.turn_performance import finish_trace, mark_phase, record_interval
+        from app.services.turn_performance import current_trace, finish_trace, mark_phase, record_interval
 
         usage_context_token = set_usage_context(
             campaign_id=campaign_id,
@@ -596,6 +596,11 @@ class TurnSaga:
             stage_timings["total_before_publication_ms"] = round(
                 (perf_counter() - started) * 1000, 2
             )
+            if trace := current_trace():
+                stage_timings.update(trace.preview_timings)
+                context_metadata["server_preview"] = trace.preview_summary(
+                    narration.text, provisional_narration.read(user_turn.id)
+                )
             context_metadata["stage_timings"] = stage_timings
             context_metadata["interagent_protocol"] = {
                 "version": 2,
@@ -807,6 +812,8 @@ class TurnSaga:
                 snapshot = json.loads(failed_user.context_snapshot or "{}")
                 if telemetry:
                     snapshot["control_failure"] = telemetry
+                if trace := current_trace():
+                    stage_timings.update(trace.preview_timings)
                 snapshot["stage_timings"] = {
                     **stage_timings,
                     "failed_stage_ms": round((perf_counter() - phase_started) * 1000, 2),
