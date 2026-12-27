@@ -13,7 +13,7 @@ from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.repositories.proposed_change_repo import ProposedChangeRepository
-from app.db.tables import Entity, RelationshipAssertion
+from app.db.tables import Entity, ProposedChange, RelationshipAssertion
 from app.models.proposed_change import ChangeType, ProposalAction, ProposedChangeCreate
 from app.models.turn_authority import TurnAuthority
 from app.services.canon_applier import CanonApplier
@@ -44,21 +44,39 @@ async def relationship_catalog(session: AsyncSession, campaign_id: UUID, people:
 
 
 async def record_relationship_changes(session: AsyncSession, authority: TurnAuthority, assistant_turn_id: UUID) -> int:
-    proposals = [
-        ProposedChangeCreate(change_type=ChangeType.RELATIONSHIP, payload={
+    # Old rows had random projection IDs. A legacy target keeps its original
+    # replay semantics; new assertions and their revisions use proposal IDs.
+    targets = {str(c.relationship_id) for c in authority.relationship_changes if c.relationship_id}
+    row = RelationshipAssertion
+    current = {
+        (rid, subject, obj): proposal_id
+        for rid, subject, obj, proposal_id in await session.execute(
+            select(row.id, row.subject_id, row.object_id, ProposedChange.id)
+            .outerjoin(ProposedChange, row.id == ProposedChange.id)
+            .where(row.campaign_id == str(authority.campaign_id), row.is_current.is_(True),
+                   row.id.in_(targets))
+        )
+    } if targets else {}
+    proposals = []
+    for change in authority.relationship_changes:
+        if not change.subject_id or not change.object_id:
+            continue  # a newcomer who did not materialize has no bond
+        key = (str(change.relationship_id), str(change.subject_id), str(change.object_id))
+        if change.op != "new" and key not in current:
+            continue  # stale, already consumed or unrelated target
+        keyed = change.op == "new" or current.pop(key) is not None
+        proposals.append(ProposedChangeCreate(change_type=ChangeType.RELATIONSHIP, payload={
             "subject_id": str(change.subject_id), "object_id": str(change.object_id),
             "relation_type": change.relation_type, "description": change.description,
             "_canon": {"owner": "turn_response", "authority": "turn_outcome",
                        "operation": _OPERATION[change.op],
+                       "assertion_identity": "proposal" if keyed else "legacy",
                        "relationship_id": str(change.relationship_id) if change.relationship_id else None},
-        })
-        for change in authority.relationship_changes
-        if change.subject_id and change.object_id  # a newcomer who did not materialize has no bond
-    ]
+        }))
     repo = ProposedChangeRepository(session)
     for proposal in await repo.create_batch(assistant_turn_id, proposals):
         await CanonApplier(session).apply(authority.campaign_id, ChangeType.RELATIONSHIP,
-                                         proposal.payload, assistant_turn_id)
+                                         proposal.payload, assistant_turn_id, proposal_id=proposal.id)
         await repo.resolve(proposal.id, ProposalAction(status="accepted"))
     return len(proposals)
 

@@ -49,6 +49,8 @@ async def test_a_debt_starts_ends_by_ref_and_undo_restores_it(db_session):
     assert await _current(db_session, hero) == []
 
     assert await TurnUndoService(db_session).undo_last_pair(cid)
+    [restored] = (await relationship_catalog(db_session, cid, {str(hero)})).values()
+    assert restored["id"] == row["id"]
     assert await _current(db_session, hero) == [("долг", "должен Алисе монету")]
 
 
@@ -132,3 +134,58 @@ async def test_a_loan_from_the_person_met_this_turn_becomes_a_debt_with_them(db_
     await db_session.commit()
     [row] = await RelationshipRepository(db_session).get_for_character(hero)
     assert (row.relation_type, str(row.object_id)) == ("долг", str(materialized.introduced_character_ids[0]))
+
+
+@pytest.mark.asyncio
+async def test_same_pair_can_have_two_independent_debts_and_repay_one_by_id(file_db):
+    from app.services.active_canon_replay import ActiveCanonReplayService
+
+    async with file_db() as session:
+        cid, _, _, hero, npc, _, scene = await _world(session)
+        changes = [RelationshipChange(
+            op="new", subject_id=hero, object_id=npc, relation_type="долг", description=description,
+        ) for description in ("Вернуть монету", "Вернуть книгу")]
+        await _publish(session, cid, scene, "Беру взаймы.", changes)
+        catalog = await relationship_catalog(session, cid, {str(hero)})
+        assert len(catalog) == 2
+        coin, book = sorted(catalog.values(), key=lambda row: row["description"], reverse=True)
+        await _publish(session, cid, scene, "Возвращаю монету.", [RelationshipChange(
+            op="end", relationship_id=coin["id"], subject_id=hero, object_id=npc,
+            relation_type=coin["relation_type"], description=coin["description"])])
+        await ActiveCanonReplayService(session).replay(cid)
+        await session.commit()
+    async with file_db() as check:
+        [remaining] = (await relationship_catalog(check, cid, {str(hero)})).values()
+        assert remaining["id"] == book["id"]
+        assert await TurnUndoService(check).undo_last_pair(cid)
+        await check.commit()
+    async with file_db() as check:
+        restored = await relationship_catalog(check, cid, {str(hero)})
+        assert {r["id"] for r in restored.values()} == {book["id"], coin["id"]}
+
+
+@pytest.mark.asyncio
+async def test_missing_relationship_id_cannot_end_a_similar_debt(db_session):
+    cid, _, _, hero, npc, _, scene = await _world(db_session)
+    debt = RelationshipChange(op="new", subject_id=hero, object_id=npc,
+                              relation_type="долг", description="Вернуть книгу")
+    await _publish(db_session, cid, scene, "Беру книгу.", [debt])
+    before = await relationship_catalog(db_session, cid, {str(hero)})
+    await _publish(db_session, cid, scene, "Возвращаю другое.", [
+        debt.model_copy(update={"op": "end", "relationship_id": uuid4()})])
+    assert await relationship_catalog(db_session, cid, {str(hero)}) == before
+
+
+@pytest.mark.asyncio
+async def test_ending_a_legacy_debt_preserves_the_new_one(db_session):
+    from app.models.relationship import RelationshipCreate
+
+    cid, _, _, hero, npc, _, scene = await _world(db_session)
+    legacy = await RelationshipRepository(db_session).create(cid, RelationshipCreate(
+        subject_id=hero, object_id=npc, relation_type="долг", description="Вернуть монету"))
+    await _publish(db_session, cid, scene, "Беру книгу.", [RelationshipChange(
+        op="new", subject_id=hero, object_id=npc, relation_type="долг", description="Вернуть книгу")])
+    await _publish(db_session, cid, scene, "Возвращаю монету.", [RelationshipChange(
+        op="end", relationship_id=legacy.id, subject_id=hero, object_id=npc,
+        relation_type=legacy.relation_type, description=legacy.description)])
+    assert await _current(db_session, hero) == [("долг", "Вернуть книгу")]

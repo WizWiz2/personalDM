@@ -3,7 +3,7 @@ from uuid import UUID
 from sqlalchemy import select
 
 from app.db.repositories.base import BaseRepository
-from app.db.tables import RelationshipAssertion
+from app.db.tables import ProposedChange, RelationshipAssertion
 from app.models.relationship import (
     RelationshipCreate,
     RelationshipRead,
@@ -20,6 +20,7 @@ class RelationshipRepository(BaseRepository):
         self,
         campaign_id: UUID,
         data: RelationshipCreate,
+        *, assertion_id: UUID | None = None,
     ) -> RelationshipRead:
         db_relationship = RelationshipAssertion(
             campaign_id=str(campaign_id),
@@ -35,6 +36,8 @@ class RelationshipRepository(BaseRepository):
             is_current=True,
             visibility=data.visibility,
         )
+        if assertion_id is not None:
+            db_relationship.id = str(assertion_id)
         self._session.add(db_relationship)
         await self._session.flush()
         return RelationshipRead.model_validate(db_relationship)
@@ -128,14 +131,39 @@ class RelationshipRepository(BaseRepository):
         data: RelationshipCreate,
         *,
         operation: str = "assert",
+        assertion_id: UUID | None = None,
+        target_id: UUID | None = None,
     ) -> RelationshipRead | None:
         operation = operation if operation in {"assert", "revise", "retract", "contradict"} else "assert"
-        current = [
-            item
-            for item in await self.get_for_character(
-                data.subject_id,
-                object_ids=[data.object_id],
+        # A typed proposal owns one assertion. Distinct loans can have the
+        # same endpoints and relation type. Only the selected ID can be ended.
+        if assertion_id is not None or target_id is not None:
+            if operation == "assert":
+                return await self.create(campaign_id, data, assertion_id=assertion_id)
+            target = await self.get_by_id(target_id) if target_id else None
+            if not target or not target.is_current or (
+                target.campaign_id, target.subject_id, target.object_id
+            ) != (campaign_id, data.subject_id, data.object_id):
+                return None
+            replacement = None
+            if operation != "retract":
+                replacement = await self.create(campaign_id, data, assertion_id=assertion_id)
+            await self.update(target.id, RelationshipUpdate(
+                is_current=False, superseded_by=replacement.id if replacement else None,
+            ))
+            return replacement
+        # Historical replay has no stable target. Restrict its old matching
+        # semantics to legacy rows, never to proposal-backed assertions.
+        row = RelationshipAssertion
+        legacy = await self._session.scalars(
+            select(row).where(
+                row.campaign_id == str(campaign_id), row.is_current.is_(True),
+                row.subject_id == str(data.subject_id), row.object_id == str(data.object_id),
+                ~select(ProposedChange.id).where(ProposedChange.id == row.id).exists(),
             )
+        )
+        current = [
+            RelationshipRead.model_validate(item) for item in legacy
             if self.normalize(item.relation_type) == self.normalize(data.relation_type)
         ]
         exact = [

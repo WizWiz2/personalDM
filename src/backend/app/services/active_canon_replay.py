@@ -180,7 +180,7 @@ class ActiveCanonReplayService:
 
         applier = CanonApplier(self._session)
         replayed = 0
-        for _, _, kind, data in timeline:
+        for _, entry_id, kind, data in timeline:
             if kind == "external_move":
                 actor_id, location_id = data
                 # Missing characters may have been removed by undo; never
@@ -211,7 +211,7 @@ class ActiveCanonReplayService:
                 change_type,
                 payload,
                 source_turn_id,
-                record_noop_events=True,
+                record_noop_events=True, replay=True, proposal_id=UUID(entry_id),
             )
             replayed += 1
         await self._session.flush()

@@ -166,13 +166,13 @@ class CampaignArchiveService:
             await self._remove_extracted_canon(campaign_id)
 
             applier = CanonApplier(self._session)
-            for change_type, payload, source_turn_id, _proposal_id in replayable:
+            for change_type, payload, source_turn_id, proposal_id in replayable:
                 await applier.apply(
                     campaign_id=campaign_id,
                     change_type=change_type,
                     payload=payload,
                     source_turn_id=source_turn_id,
-                    record_noop_events=True,
+                    record_noop_events=True, replay=True, proposal_id=UUID(proposal_id),
                 )
             await self._session.flush()
 

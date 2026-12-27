@@ -145,6 +145,8 @@ class CanonApplier:
         source_turn_id: UUID,
         *,
         record_noop_events: bool = False,
+        proposal_id: UUID | None = None,
+        replay: bool = False,
     ) -> None:
         if change_type == ChangeType.CANON_GAP:
             raise ValueError("A canon gap is evidence of a missing delta and cannot be applied")
@@ -271,6 +273,11 @@ class CanonApplier:
             return
 
         if change_type == ChangeType.RELATIONSHIP:
+            canon = payload.get("_canon") if isinstance(payload.get("_canon"), dict) else {}
+            keyed = canon.get("assertion_identity") == "proposal"
+            if keyed and proposal_id is None:
+                raise ValueError("A keyed relationship needs its source proposal ID")
+            by_id = keyed or (canon.get("assertion_identity") == "legacy" and not replay)
             await self._relationships.apply_change(
                 campaign_id,
                 RelationshipCreate(
@@ -285,6 +292,8 @@ class CanonApplier:
                     visibility=payload.get("visibility", "dm"),
                 ),
                 operation=operation,
+                assertion_id=proposal_id if keyed else None,
+                target_id=UUID(canon["relationship_id"]) if by_id and canon.get("relationship_id") else None,
             )
             return
 
