@@ -326,8 +326,13 @@ class TurnAuthority(BaseModel):
         return self
 
     @property
+    def onscreen_introductions(self) -> list[PlannedNpcIntroduction]:
+        """Reserving an offscreen identity does not authorize its presence."""
+        return [item for item in self.allowed_new_npcs if not item.sent_for]
+
+    @property
     def allowed_new_npc_names(self) -> list[str]:
-        return [item.canonical_name for item in self.allowed_new_npcs]
+        return [item.canonical_name for item in self.onscreen_introductions]
 
     @property
     def allowed_existing_npc_arrival_names(self) -> list[str]:
@@ -450,7 +455,7 @@ class TurnAuthority(BaseModel):
             (self.transition_type == "location_transition" and self.source_location_id
              and target_location_id and str(self.source_location_id) != str(target_location_id))
             or self.allowed_existing_npc_arrivals
-            or any(npc.arrives for npc in self.allowed_new_npcs)
+            or any(npc.arrives for npc in self.onscreen_introductions)
             or (self.world_move and self.world_move.kind in {"arrival", "npc_move"})
             or any(
                 step["action_type"] == "movement" and step["status"] == "completed"
@@ -467,7 +472,7 @@ class TurnAuthority(BaseModel):
             "present_characters": self.present_character_names,
             "allowed_new_npcs": [
                 {"canonical_name": item.canonical_name, "role": item.role}
-                for item in self.allowed_new_npcs
+                for item in self.onscreen_introductions
             ],
             "allowed_existing_npc_arrivals": self.allowed_existing_npc_arrival_names,
             **({"character_aliases": self.character_aliases} if self.character_aliases else {}),
@@ -518,7 +523,7 @@ class TurnAuthority(BaseModel):
                     for key, value in item.model_dump(mode="json").items()
                     if key in {"canonical_name", "role", "description", "appearance", "voice"}
                 }
-                for item in self.allowed_new_npcs
+                for item in self.onscreen_introductions
             ],
             "beat_owner": (
                 {"id": str(self.beat_owner_id), "name": self.beat_owner_name}

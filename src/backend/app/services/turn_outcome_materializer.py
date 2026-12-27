@@ -149,12 +149,14 @@ class TurnOutcomeMaterializer:
                 )
             character = await self._create(authority, introduction, source_turn_id)
             created_ids.append(character.id)
+            known_names.add(key)
+            if introduction.sent_for:
+                continue
             if authority.beat_owner_id is None and identity_key(authority.beat_owner_name or "") == key:
                 authority.beat_owner_id = authority.acting_character_id = character.id
                 if authority.addressed_response:
                     authority.addressed_response.speaker_id = character.id
-            known_names.add(key)
-            if introduction.local_ref and not introduction.sent_for:
+            if introduction.local_ref:
                 authority.relationship_changes = [
                     change.bind_newcomer(character.id)
                     if change.newcomer_ref == introduction.local_ref else change

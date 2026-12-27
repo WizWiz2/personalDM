@@ -253,6 +253,10 @@ class TurnAuthorityService:
             and entity.canonical_name not in left_behind
         ]
 
+        # They have no entity row until materialization but are already known
+        # to be absent in this turn's narrator and validator frames.
+        absent_names.extend(npc.canonical_name for npc in npc_resolution.new_introductions if npc.sent_for)
+
         planned_disposition = plan.scene_disposition if plan else "stay"
         disposition = (
             "actor_turn"

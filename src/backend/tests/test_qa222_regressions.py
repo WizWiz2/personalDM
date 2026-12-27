@@ -224,3 +224,20 @@ async def test_an_offscreen_person_is_placed_at_a_root_place(db_session):
         authority, source_turn_id=user.id)).introduced_character_ids
     assert (await db_session.get(Character, str(created))).current_location_id == str(room)
     assert (await db_session.get(Entity, str(created))).canonical_name == "Прохор Белов"
+    from app.db.tables import SceneParticipant
+    from app.services.turn_authority_validator import findings_model
+
+    await db_session.commit()
+    assert not (await db_session.scalars(select(SceneParticipant).where(
+        SceneParticipant.scene_id == str(scene), SceneParticipant.entity_id == str(created)))).all()
+    assert sought.canonical_name not in authority.present_character_names
+    assert authority.beat_owner_id != created
+    assert sought.canonical_name not in authority.allowed_new_npc_names
+    for frame in (authority.validator_payload(), authority.narrator_payload()):
+        assert not frame.get("allowed_new_npcs")
+        assert sought.canonical_name in frame["known_absent_characters"]
+    finding = findings_model(authority, "Прохор Белов садится у окна.").model_validate({
+        "violations": [{"sentence": "S0", "violation_type": "absent_character",
+                        "known_absent_name": sought.canonical_name}],
+    })
+    assert finding.violations[0].known_absent_name == sought.canonical_name
