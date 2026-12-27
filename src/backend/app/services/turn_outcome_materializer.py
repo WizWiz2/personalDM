@@ -91,14 +91,9 @@ class TurnOutcomeMaterializer:
         delta = await self._apply(authority, source_turn_id=source_turn_id)
         # All physical effects (including deferred transfers) now share one final snapshot.
         states = await load_item_states(self._session, authority.campaign_id)
-        here = authority.place_frame.get("location_id")
         authority.item_states = states
         authority.item_states_loaded = True
-        authority.unavailable_item_names = [
-            state.name for state in states
-            if (state.owner_id is not None and state.owner_id != authority.player_character_id)
-            or (state.owner_id is None and str(state.location_id) != here)
-        ]
+        authority.unavailable_item_names = []  # legacy snapshots only
         return delta
 
     async def _apply(

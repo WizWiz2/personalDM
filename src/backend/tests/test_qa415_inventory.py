@@ -181,3 +181,23 @@ async def test_turn_local_item_choices_resolve_to_real_ids_before_compilation(db
     take = {k: v for k, v in give.items() if k != "inventory_target_id"}
     take.update(inventory_operation="take", item_id=refs[away])
     assert wire.model_validate({"summary": "Взять.", "actions": [take]}).actions[0].item_id == away
+
+
+@pytest.mark.asyncio
+async def test_unavailable_namesake_does_not_exclude_a_local_object(db_session):
+    from uuid import uuid4
+
+    from app.models.turn_authority import TurnAuthority
+    from app.services.turn_outcome_materializer import TurnOutcomeMaterializer
+
+    cid, room, remote, hero, _, _, scene = await _world(db_session)
+    local = await _item(db_session, cid, "Кружка", None, location=room)
+    distant = await _item(db_session, cid, "Кружка", None, location=remote)
+    authority = TurnAuthority(campaign_id=cid, trigger_turn_id=uuid4(), player_character_id=hero,
+                              target_scene_id=scene, player_input="Осмотреть кружку.",
+                              place_frame={"location_id": str(room)})
+    await TurnOutcomeMaterializer(db_session).materialize(authority, source_turn_id=authority.trigger_turn_id)
+    for payload in (authority.validator_payload(), authority.narrator_payload()):
+        by_ref = {item["ref"]: item["item_id"] for item in payload["item_states"]}
+        unavailable = {by_ref[ref] for ref in payload["unavailable_items"]}
+        assert distant in unavailable and local not in unavailable

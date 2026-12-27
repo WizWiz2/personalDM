@@ -472,7 +472,12 @@ class TurnAuthority(BaseModel):
             "item_states": [{"ref": f"I{index}", **state.model_dump(mode="json")}
                             for index, state in enumerate(self.item_states)],
             "inventory_receipts": self.inventory_receipts(),
-            "unavailable_items": self.unavailable_item_names,
+            "unavailable_items": [
+                f"I{index}" for index, state in enumerate(self.item_states)
+                if (state.owner_id and state.owner_id != self.player_character_id)
+                or (not state.owner_id and (not state.location_id
+                    or str(state.location_id) != str(self.place_frame.get("location_id"))))
+            ] if self.item_states_loaded or self.item_states else self.unavailable_item_names,
             **({"request_outcome": {
                 **self.addressed_response.request_outcome.model_dump(mode="json"),
                 "speaker": self.addressed_response.speaker_name,
@@ -499,11 +504,15 @@ class TurnAuthority(BaseModel):
 
         payload = {
             **self.repair_payload(),
-            "item_states": prompt_item_states(self.item_states,
-                location_id=self.place_frame.get("location_id"),
-                participant_ids=[self.player_character_id],
-                query=" ".join([self.player_input, *self.observable_consequences,
-                                 *[str(receipt) for receipt in self.inventory_receipts()]])),
+            "item_states": [
+                {"ref": f"I{index}", **state}
+                for index, state in enumerate(prompt_item_states(
+                    self.item_states, location_id=self.place_frame.get("location_id"),
+                    participant_ids=[self.player_character_id],
+                    query=" ".join([self.player_input, *self.observable_consequences,
+                                    *[str(receipt) for receipt in self.inventory_receipts()]]),
+                ))
+            ],
             "allowed_new_npcs": [
                 {
                     key: value
