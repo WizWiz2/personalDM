@@ -562,6 +562,19 @@ class ActionPlanCompiler:
                                       else "Передача предмета согласована."),
                         ))
             if outcome.resolution == "auto_success":
+                if action.required_location_id is not None and cursor != (action.required_location_id, None):
+                    record_decision("validation_failures", "blocked", {
+                        "action_index": index, "required_location_id": str(action.required_location_id),
+                        "current_location_id": str(cursor[0]) if cursor[0] and not cursor[1] else None,
+                    }, role="planner")
+                    outcome_by_index[index] = outcome.model_copy(update={
+                        "resolution": "blocked", "observable_outcome": None, "safe_mundane": False,
+                        "blocking_reason": "Сначала нужно добраться до места действия.",
+                    })
+                    step = self._compile_nonmovement(action, outcome_by_index[index])
+                    step.source_action_index = index
+                    steps.append(step)
+                    continue
                 if action.expected_effect == "item_creation" and not any(
                     item.after_action_index == index for item in decision.item_introductions
                 ):

@@ -162,6 +162,7 @@ class PlayerActionIntentDraft(BaseModel):
     destination_location: str | None = None
     return_to_action_index: int | None = Field(default=None, ge=0, le=7)
     place: str | None = None
+    required_location_id: str | None = None
     requested_companions: list[str] = Field(default_factory=list, max_length=8)
     movement_method: Literal[
         "ordinary", "special", "teleportation", "force", "stealth", "ability"
@@ -401,7 +402,15 @@ def _intent_wire_model(context_messages: list[ChatMessage], references: dict[str
         local = create_model("ReferencedLocalAction", __base__=local, subject_item_id=(subject, None))
         if catalog is not None:
             speech = create_model("ReferencedSpeech", __base__=speech, subject_item_id=(subject, None))
-    variants = [movement, _SequenceReturnWire, _TimeWire, _ProducedInventoryWire, speech, _DelegatedWire, local]
+    timed = _TimeWire
+    if refs:
+        # A premise of a local act is not a travel destination.
+        premise = (Literal[refs] | None, Field(default=None, description=(
+            "Known place ID where this act explicitly assumes the hero already is. "
+            "Null for an unspecified position, a place only mentioned, or a distant target.")))
+        local = create_model("LocatedLocalAction", __base__=local, required_location_id=premise)
+        timed = create_model("LocatedTimeAction", __base__=timed, required_location_id=premise)
+    variants = [movement, _SequenceReturnWire, timed, _ProducedInventoryWire, speech, _DelegatedWire, local]
     if visited:
         # Going back is a choice among places that already had a scene, never a new twin (replay15 r10).
         variants[:1] = [
@@ -503,6 +512,7 @@ def _normalized_action(
         "action_type": action_type,
         "intent": intent,
         "subject_item_id": action.subject_item_id,
+        "required_location_id": action.required_location_id,
         "requested_actor_id": action.requested_actor_id if action_type == "service" else None,
         "expected_effect": action.expected_effect,
         "destination_location": None,
@@ -778,6 +788,7 @@ class PlayerIntentInterpreter:
     def _check_places(draft, references, catalog=None):
         """Deterministic ID check of the typed place choice; no fuzzy matching decides identity."""
         local_moves = set()
+        at_origin = True
         for index, action in enumerate(draft.actions):
             if action.action_type != "movement":
                 continue
@@ -792,11 +803,16 @@ class PlayerIntentInterpreter:
                     action.place = None
                     local_moves.add(index)
                 continue
-            # An exact engine-owned route label outranks a model's "new" choice.
-            routes = [key for key, place in (catalog or {}).items()
-                      if any(_compact(action.destination_location).casefold() == _compact(label).casefold()
-                             for label in place.get("exit_labels_from_current", []))]
-            reference = routes[0] if len(routes) == 1 else (action.place or "unresolved")
+            reference = action.place or "unresolved"
+            # Legacy discovery may resolve a single outgoing route at the origin.
+            # Its labels do not identify destinations of later legs or override IDs.
+            if reference == "new" and at_origin:
+                routes = [key for key, place in (catalog or {}).items()
+                          if key in references and any(
+                              _compact(action.destination_location).casefold() == _compact(label).casefold()
+                              for label in place.get("exit_labels_from_current", []))]
+                if len(routes) == 1:
+                    reference = routes[0]
             action.place = reference
             if reference == "unresolved" or (
                 reference != "new" and reference.removeprefix("new_in:") not in references
@@ -807,8 +823,10 @@ class PlayerIntentInterpreter:
                 action.destination_location = None
                 action.place = None
                 action.requested_companions = []
-            elif reference in references:
-                action.destination_location = references[reference]
+            else:
+                at_origin = False
+                if reference in references:
+                    action.destination_location = references[reference]
 
     async def interpret(
         self,

@@ -54,6 +54,9 @@ class PlayerActionIntent(BaseModel):
     requested_actor_id: UUID | None = None
     expected_effect: Literal["ordinary", "item_creation", "item_change", "item_read", "presence_check", "fetch_person"] = "ordinary"
 
+    # A local action can presuppose a place without authorizing a trip.
+    required_location_id: UUID | None = None
+
     # Movement authority is only the human-selected endpoint, never a route/path policy.
     destination_location: str | None = Field(default=None, max_length=255)
     # Bound identity of a known place; None means the player selected a new place.
@@ -87,6 +90,8 @@ class PlayerActionIntent(BaseModel):
         if self.requested_inventory is not None and self.action_type != "service":
             raise ValueError("an addressed inventory request belongs to a service action")
         if self.action_type == "movement":
+            if self.required_location_id is not None:
+                raise ValueError("a movement binds a destination, not a local action site")
             if not self.destination_location and self.return_to_action_index is None:
                 raise ValueError("movement intent requires destination_location")
         elif any(value is not None for value in (
