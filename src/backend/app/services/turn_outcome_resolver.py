@@ -233,6 +233,8 @@ NPC -> player, not a player give. Resolve the present keeper's response, then em
 if the handoff actually happens. A previously established offer/condition, fulfilled by this input,
 is valid consent evidence; do not demand a particular imperative or repeat a fulfilled condition.
 
+A frozen give to a local inventory_target_id uses that same cast_id in npc_introductions.
+Resolve its acceptance in the action outcome. Do not repeat it as an additional handoff.
 PLAYER-TO-NPC HANDOFFS (player_item_handoffs): If the human voluntarily offers an existing
 player-owned item to a present NPC, and you resolve that NPC actually accepting it NOW,
 return item_id, recipient_id, offer_evidence (verbatim latest human input authorizing the

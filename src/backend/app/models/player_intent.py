@@ -70,7 +70,7 @@ class PlayerActionIntent(BaseModel):
     produced_item_action_index: int | None = Field(default=None, ge=0, le=7)
     produced_item_ordinal: int | None = Field(default=None, ge=0, le=3)
     inventory_operation: Literal["take", "drop", "give", "place", "reposition", "store"] | None = None
-    inventory_target_id: UUID | None = None
+    inventory_target_id: UUID | LocalNpcRef | None = None
     item_placement_detail: str | None = Field(default=None, max_length=300)
 
     # Time authority. These fields describe what the player committed to waiting/resting through;
@@ -115,6 +115,10 @@ class PlayerActionIntent(BaseModel):
                 raise ValueError("placement detail requires place or reposition intent")
             if self.inventory_operation == "reposition" and not self.item_placement_detail:
                 raise ValueError("reposition requires exact placement detail")
+            if isinstance(self.inventory_target_id, str) and (
+                self.inventory_operation != "give" or self.item_id is None
+            ):
+                raise ValueError("a local recipient requires a registered gift")
             if self.inventory_operation == "give" and self.inventory_target_id is None:
                 raise ValueError("give intent requires inventory_target_id")
         elif any(value is not None for value in inventory_values):

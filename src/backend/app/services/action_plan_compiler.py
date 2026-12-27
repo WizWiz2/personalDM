@@ -166,6 +166,8 @@ class ActionPlanCompiler:
         by_id = {item.id: item for item in locations}
         cursor = (state.location_id, None)
         outcomes = []
+        newcomer_handoffs: list[NewcomerItemHandoff] = []
+        met = [npc.local_ref for npc in decision.npc_introductions if not npc.sent_for]
         origins = {}
         for index, action in enumerate(contract.actions):
             origins[index] = cursor
@@ -483,6 +485,8 @@ class ActionPlanCompiler:
             hero = await self._session.get(Entity, campaign.player_character_id) if campaign and campaign.player_character_id else None
             hero_name = hero.canonical_name if hero else None
 
+        newcomer_handoffs: list[NewcomerItemHandoff] = []
+        met = [npc.local_ref for npc in decision.npc_introductions if not npc.sent_for]
         origins = {}
         for index, action in enumerate(contract.actions):
             origins[index] = cursor
@@ -513,6 +517,27 @@ class ActionPlanCompiler:
                     "produced_item_ordinal": None,
                 })})
             outcome = outcome_by_index[index]
+            if isinstance(action.inventory_target_id, str):
+                # A local ref cannot be executed as an entity UUID. Prepare the
+                # encounter and let the materializer append the one custody step.
+                ref = action.inventory_target_id
+                effective_action = PlayerActionIntent(
+                    action_type="interaction", intent=action.intent, subject_item_id=action.item_id,
+                )
+                if outcome.resolution == "auto_success":
+                    if (met.count(ref) != 1 or (ref == "newcomer" and len(met) != 1)
+                            or outcome.npc_response == "refused"):
+                        outcome = outcome_by_index[index] = outcome.model_copy(update={
+                            "resolution": "blocked", "safe_mundane": False,
+                            "observable_outcome": None,
+                            "blocking_reason": "Передать предмет получателю не удалось.",
+                        })
+                    else:
+                        newcomer_handoffs.append(NewcomerItemHandoff(
+                            item_id=action.item_id, newcomer_ref=ref, after_action_index=index,
+                            evidence=(outcome.observable_outcome[:500] if len(outcome.observable_outcome or "") >= 5
+                                      else "Передача предмета согласована."),
+                        ))
             if outcome.resolution == "auto_success":
                 if action.expected_effect == "item_creation" and not any(
                     item.after_action_index == index for item in decision.item_introductions
@@ -622,7 +647,6 @@ class ActionPlanCompiler:
         # local giver may transfer an existing registered item only via an
         # executed receipt; never via an asynchronous Scribe suggestion.
         deferred_effects: list[ActionStepPlan] = []
-        newcomer_handoffs: list[NewcomerItemHandoff] = []
 
         def existing_inventory(item_id, source_index):
             return next((step for step in steps if step.item_id == item_id
@@ -692,6 +716,10 @@ class ActionPlanCompiler:
                 steps[index].observable_outcome = "\n\n".join(results)
 
         for handoff in decision.player_item_handoffs:
+            if any(isinstance(a.inventory_target_id, str) and a.item_id == handoff.item_id
+                   and handoff.after_action_index in (None, i)
+                   for i, a in enumerate(contract.actions)):
+                continue  # the frozen give already owns the exact item and recipient
             offer_source = player_input if player_input is not None else contract.summary
             if handoff.offer_evidence not in offer_source or contract.pending_player_choice:
                 raise PlanContractError("Player item handoff lacks a committed player offer")

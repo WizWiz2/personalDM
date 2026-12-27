@@ -139,3 +139,76 @@ async def test_resolver_binds_the_newcomer_recipient_to_the_single_person_met():
     )
     assert [(h.item_id, h.recipient_id, h.newcomer_ref) for h in decision.player_item_handoffs] == [
         (coin, None, decision.npc_introductions[0].local_ref)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("recipient", ["npc:1", "npc:2", "missing", "refused"])
+async def test_give_selects_one_newcomer_before_a_persistent_id_exists(db_session, recipient):
+    from app.models.player_intent import (
+        ActionOutcomeDecision, OutcomeNpcIntroduction, TurnOutcomeDecision,
+    )
+    from app.models.turn import ChatMessage
+    from app.services.action_plan_compiler import ActionPlanCompiler
+    from app.services.player_intent_interpreter import (
+        PlayerIntentContractDraft, _intent_wire_model, normalize_intent_draft,
+    )
+
+    cid, _, _, hero, _, letter, scene = await _world(db_session)
+    item = await db_session.get(Item, str(letter))
+    item.current_owner_id, item.current_location_id = str(hero), None
+    await db_session.flush()
+    context = [ChatMessage(role="system", content=(
+        f"Controlled character: {hero}\nPhysically present characters: Тим [id={hero}]\n"
+        f"Player-owned items: Письмо [id={letter}]"
+    ))]
+    text = "Передаю письмо одному из прибывших."
+    target = "npc:2" if recipient in ("missing", "refused") else recipient
+    wire = _intent_wire_model(context).model_validate({
+        "summary": text, "actions": [dict(
+            action_type="inventory", actor_id=str(hero), evidence_quote=text,
+            contribution_kind="world_action", intent=text, inventory_operation="give",
+            item_id=str(letter), inventory_target_id=target,
+        )],
+    })
+    contract = normalize_intent_draft(
+        PlayerIntentContractDraft.model_validate(wire.model_dump(mode="json")), text,
+    )
+    assert contract.actions[0].inventory_target_id == target
+    introductions = [
+        OutcomeNpcIntroduction(
+            canonical_name=name, local_ref=ref, role="путник", reason="Сошёл с лодки.",
+            description="Один из путников, прибывших на рассвете.",
+            appearance="Одет в дорожную одежду и кожаные сапоги.",
+            sent_for=recipient == "missing" and ref == target,
+        )
+        for ref, name in [("npc:2", "Второй путник"), ("npc:1", "Первый путник")]
+    ]
+    decision = TurnOutcomeDecision(
+        npc_introductions=introductions,
+        action_outcomes=[ActionOutcomeDecision(
+            action_index=0, resolution="auto_success", observable_outcome="Письмо принято.",
+            npc_response="refused" if recipient == "refused" else "accepted",
+        )],
+    )
+    plan = await ActionPlanCompiler(db_session).compile(cid, contract, decision, player_input=text)
+    if recipient in ("missing", "refused"):
+        assert plan.action_sequence.steps[0].resolution == "blocked"
+        assert not plan.newcomer_item_handoffs
+        return
+    user = await TurnRepository(db_session).create(cid, TurnCreate(role="user", content=text, scene_id=scene))
+    executor = ActionSequenceExecutor(db_session)
+    execution = await executor.execute(cid, scene, user.id, plan.action_sequence)
+    authority = TurnAuthority(
+        campaign_id=cid, trigger_turn_id=user.id, player_input=text, target_scene_id=scene,
+        action_sequence=execution.model_dump(mode="json"), allowed_new_npcs=plan.npc_introductions,
+        newcomer_item_handoffs=plan.newcomer_item_handoffs,
+    )
+    materializer = TurnOutcomeMaterializer(db_session)
+    outcome = await materializer.materialize(authority, source_turn_id=user.id)
+    selected = outcome.introduced_character_ids[0 if target == "npc:2" else 1]
+    assert item.current_owner_id == str(selected)
+    [receipt] = authority.inventory_receipts()
+    assert receipt["item_operation"] == "give" and receipt["item_result_owner_id"] == str(selected)
+    await materializer.rollback(user.id)
+    assert await executor.rollback_prepared(execution.sequence_id)
+    assert item.current_owner_id == str(hero)

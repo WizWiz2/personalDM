@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from functools import reduce
 from operator import or_
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, get_args
 from uuid import UUID
 
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, create_model, model_validator
@@ -14,6 +14,7 @@ from app.config import settings
 from app.models.item_state import RequestedInventoryAction
 from app.models.player_intent import DayPart, IntentActionType, PlayerIntentContract
 from app.models.turn import ChatMessage
+from app.models.turn_authority import LocalNpcRef
 from app.providers.llm_provider import LLMProvider, LLMProviderError
 from app.services.entity_identity import identity_key
 from app.services.linguistic_intent_analyzer import (
@@ -80,6 +81,8 @@ and never drop the later act because an earlier act dominates the sentence. Conn
 not proof of multiplicity; a commitment the human actually stated is.
 Success and blockers are resolved only AFTER this extraction, including for known impossible attempts.
 Inventory: take/drop/place/give/reposition with exact contextual IDs; give also needs inventory_target_id.
+For a recipient first met in this input, choose give with npc:1 through npc:4 in order of
+introduction. Placement detail describes a physical surface, never a recipient.
 For an observation, reading or interaction with one existing item, bind subject_item_id to its
 catalogued ID. This identifies the subject without changing custody; do not mix similar documents.
 Classify expected_effect by the committed act: item_creation produces a distinct persistent
@@ -396,12 +399,12 @@ def _intent_wire_model(context_messages: list[ChatMessage], references: dict[str
             item_id=(Literal[tuple(sorted(owned.keys() | objects.keys()))], ...),
         ))
     recipients = people.keys() - {controlled_id}
-    if owned and recipients:
+    if owned and controlled_id:
         variants.append(create_model(
             "ReferencedGiveAction", __base__=_GiveWire,
             actor_id=(Literal[(controlled_id,)] if controlled_id else str, ...),
             item_id=(Literal[tuple(sorted(owned))], ...),
-            inventory_target_id=(Literal[tuple(sorted(recipients))], ...),
+            inventory_target_id=(Literal[(*sorted(recipients), *get_args(LocalNpcRef))], ...),
         ))
     if objects and recipients:
         variants.append(create_model(
