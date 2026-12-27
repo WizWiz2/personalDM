@@ -256,8 +256,10 @@ async def test_the_narrative_person_is_one_typed_campaign_setting(db_session: As
     row = await setups.create_draft(campaign_id, campaign_name="Person")
     await setups.update(row, {"custom_fields": {"narrative_person": "second_plural"}})
     person = await setups.narrative_person(campaign_id)
-    payload = TurnAuthority(campaign_id=campaign_id, trigger_turn_id=uuid4(), player_input="x",
-                            narrative_person=person).narrator_payload()
+    authority = TurnAuthority(campaign_id=campaign_id, trigger_turn_id=uuid4(), player_input="x",
+                              narrative_person=person)
+    payload = authority.narrator_payload()
+    assert authority.repair_payload()["narrative_person"] == payload["narrative_person"]
     assert payload["narrative_person"] == "second person plural («вы»)"
     await setups.update(row, {"custom_fields": {"narrative_person": "вы"}})
     with pytest.raises(ValueError):

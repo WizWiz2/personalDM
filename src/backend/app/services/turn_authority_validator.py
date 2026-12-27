@@ -342,7 +342,7 @@ Do not flag them for wording alone. Leave both lists empty when neither issue ap
             "Отредактируй текст минимально: исправь только перечисленные места и сохрани всё "
             "остальное, включая реплики присутствующих персонажей. Ответ на русском языке.\n\n"
             "ФАКТЫ ХОДА:\n"
-            + json.dumps(authority.validator_payload(), ensure_ascii=False, separators=(",", ":"))
+            + json.dumps(authority.repair_payload(), ensure_ascii=False, separators=(",", ":"))
             + "\n\nНАРУШЕНИЯ:\n"
             + ("\n".join(violations) or (result.summary if result else ""))
             + "\n\n[REJECTED CANDIDATE]\n"

@@ -497,12 +497,16 @@ class TurnAuthority(BaseModel):
             "target_location": self.target_location_path,
         }
 
+    def repair_payload(self) -> dict:
+        """Rendering invariants shared by the narrator and its sentence/full repairs."""
+        return {**self.validator_payload(), "narrative_person": NARRATIVE_PERSON[self.narrative_person]}
+
     def narrator_payload(self) -> dict:
         """Four-bans facts plus optional rendering context. Nothing here is an obligation."""
         from app.services.item_prompt_scope import prompt_item_states
 
         payload = {
-            **self.validator_payload(),
+            **self.repair_payload(),
             "item_states": prompt_item_states(self.item_states,
                 location_id=self.place_frame.get("location_id"),
                 participant_ids=[self.player_character_id],
@@ -539,7 +543,6 @@ class TurnAuthority(BaseModel):
             "observable_consequences": self.observable_consequences,
             "character_beats": self.character_beats,
             "narration_guidance": self.narration_guidance,
-            "narrative_person": NARRATIVE_PERSON[self.narrative_person],
             "dramatic_mode": self.dramatic_mode,
             "pending_player_choice": self.pending_player_choice,
             "allow_new_complication": self.allow_new_complication,
