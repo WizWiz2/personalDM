@@ -176,12 +176,10 @@ class TurnIntentPlanningPipeline:
             .join(Turn, Turn.id == ranked_turns.c.turn_id)
             .where(ranked_turns.c.rank == 1)
         )).all())
-        try:
-            here = str((await self._compiler._world(campaign_id))[1].location_id)
-        except TurnPlanningError:
-            here = None
+        current = await SceneRepository(self._session).current_location_id(campaign_id)
+        here = str(current) if current else None
         exit_labels: dict[str, list[str]] = {}
-        if here and here != "None":
+        if here:
             for route in await self._compiler._state.list_exits(campaign_id, UUID(here)):
                 if route.active and route.discovered:
                     exit_labels.setdefault(str(route.to_location_id), []).append(route.label)

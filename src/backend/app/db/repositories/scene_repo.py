@@ -5,7 +5,7 @@ from sqlalchemy import delete, select
 
 from app.db.repositories.base import BaseRepository
 from app.db.scene_location_table import SceneLocationLink
-from app.db.tables import Entity, Scene, SceneParticipant, SceneThesis
+from app.db.tables import Campaign, Entity, Scene, SceneParticipant, SceneThesis
 from app.models.scene import SceneCreate, SceneRead, SceneUpdate
 from app.models.scene_thesis import (
     SceneThesisCreate,
@@ -90,6 +90,16 @@ class SceneRepository(BaseRepository):
         await self._session.delete(db_scene)
         await self._session.flush()
         return True
+
+    async def current_location_id(self, campaign_id: UUID) -> UUID | None:
+        """Read the active scene's place without loading or initializing scene state."""
+        value = await self._session.scalar(
+            select(SceneLocationLink.location_id)
+            .join(Scene, Scene.id == SceneLocationLink.scene_id)
+            .join(Campaign, Campaign.current_scene_id == Scene.id)
+            .where(Campaign.id == str(campaign_id), Scene.campaign_id == Campaign.id)
+        )
+        return UUID(value) if value else None
 
     async def get_location_id(self, scene_id: UUID) -> UUID | None:
         result = await self._session.execute(

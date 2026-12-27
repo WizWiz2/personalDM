@@ -8,6 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.repositories.location_repo import LocationRepository
+from app.db.repositories.scene_repo import SceneRepository
 from app.db.tables import Campaign, Entity
 from app.models.item_state import ItemStateSnapshot
 from app.models.player_intent import (
@@ -213,9 +214,10 @@ class ActionPlanCompiler:
         moves = [a for a in contract.actions if a.action_type == "movement"]
         if moves and not moves[-1].destination_location_id and moves[-1].return_to_action_index is None:
             return []  # A new destination has no persisted slot yet.
-        _scene_id, state, locations = await self._world(campaign_id)
-        by_id = {item.id: item for item in locations}
-        cursor = state.location_id
+        cursor = await SceneRepository(self._session).current_location_id(campaign_id)
+        if not cursor:
+            return []
+        by_id = {item.id: item for item in await self._locations.list_by_campaign(campaign_id)}
         origins = {}
         for index, action in enumerate(contract.actions):
             origins[index] = cursor
