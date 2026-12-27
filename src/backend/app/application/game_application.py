@@ -31,6 +31,7 @@ from app.services.session_zero_service import (
     SessionZeroService,
 )
 from app.services.turn_runner import TurnRunner
+from app.services.campaign_process_lease import campaign_process_lease
 from app.services.turn_undo_service import TurnUndoService
 from app.services.visual_runtime_gate import VisualRuntimeGate
 
@@ -230,6 +231,19 @@ class GameApplication:
                     "Campaign current scene is missing or belongs to another campaign"
                 )
         return data.model_copy(update={"scene_id": effective_scene_id})
+
+    async def discard_failed_turn(self, campaign_id: UUID, run_id: UUID) -> bool:
+        with campaign_process_lease(self._session.bind, campaign_id):
+            try:
+                discarded = await TurnUndoService(self._session).discard_failed_orphan_turn(
+                    campaign_id, expected_run_id=run_id,
+                )
+                if discarded:
+                    await self._session.commit()
+                return discarded
+            except Exception:
+                await self._session.rollback()
+                raise
 
     async def undo_last_turn(self, campaign_id: UUID) -> bool:
         try:

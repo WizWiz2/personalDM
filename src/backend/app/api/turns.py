@@ -21,7 +21,6 @@ from app.db.repositories.turn_repo import TurnRepository
 from app.db.tables import Turn
 from app.models.jobs import GenerationRunRead
 from app.models.turn import TurnCreate, TurnRead
-from app.services.turn_undo_service import TurnUndoService
 from app.services.campaign_process_lease import campaign_process_lease
 from app.services.detached_turn_dispatcher import (
     DetachedTurnDispatcher,
@@ -216,13 +215,8 @@ async def discard_failed_generation(
 ):
     """Dismiss exactly the visible failed run. Never fall through to pair undo."""
     try:
-        with campaign_process_lease(session.bind, campaign_id):
-            discarded = await TurnUndoService(session).discard_failed_orphan_turn(
-                campaign_id, expected_run_id=run_id,
-            )
-            if not discarded:
-                raise HTTPException(status_code=409, detail="Этот ход уже не последний или завершён.")
-            await session.commit()
+        if not await GameApplication(session).discard_failed_turn(campaign_id, run_id):
+            raise HTTPException(status_code=409, detail="Этот ход уже не последний или завершён.")
     except GenerationAlreadyRunningError as exc:
         raise HTTPException(status_code=409, detail="Уже обрабатывается новый ход.") from exc
     return {"success": True}
