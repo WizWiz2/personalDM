@@ -169,7 +169,7 @@ class TurnOutcomeMaterializer:
                               if any(item.copy_of_item_id for item in authority.allowed_new_items) else {})
         known_items = await self._entities.list_by_campaign(
             authority.campaign_id, entity_type="item",
-        )
+        ) if any(item.reserved_item_id is None for item in authority.allowed_new_items) else []
         occupied = {
             identity_key(name)
             for entity in known_items

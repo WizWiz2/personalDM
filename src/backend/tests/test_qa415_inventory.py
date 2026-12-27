@@ -3,12 +3,17 @@
 import pytest
 
 from app.db.repositories.turn_repo import TurnRepository
+from app.db.tables import Entity, Item
+from app.models.player_intent import ActionOutcomeDecision, PlayerActionIntent, PlayerIntentContract, TurnOutcomeDecision
 from app.models.turn import TurnCreate
+from app.models.turn_authority import PlannedItemIntroduction
 from app.services.action_sequence_executor import ActionSequenceExecutor
 from app.services.turn_authority_planner import CoordinatedTurnPlan
 from app.services.turn_authority_service import TurnAuthorityService
 from app.services.turn_planner import ActionSequencePlan, ActionStepPlan
+from tests.test_coin_merge_back import _item
 from tests.test_qa219_regressions import _world
+from tests.test_qa223_regressions import _execute
 
 pytestmark = pytest.mark.interagent_contract_enforced
 
@@ -41,3 +46,45 @@ async def test_completed_step_after_failed_custody_survives_in_preview_and_memor
         assert auth.outcome_preview() == expected
         assert auth.narrator_payload()["observable_consequences"] == expected
         assert [s["outcome"] for s in auth.validator_payload()["executed_steps"]] == expected
+
+
+@pytest.mark.asyncio
+async def test_new_objects_share_a_label_with_each_other_and_a_remote_item(file_db):
+    """P54: place the new pair by ordinal without touching the earlier namesake."""
+    async with file_db() as session:
+        cid, room, remote, hero, npc, _, scene = await _world(session)
+        previous = await _item(session, cid, "Чашка чая", None, location=remote)
+        contract = PlayerIntentContract(summary="Заварить ещё две порции.", actions=[
+            PlayerActionIntent(action_type="service", intent="Приготовить две порции.",
+                               expected_effect="item_creation"),
+            PlayerActionIntent(action_type="inventory", intent="Поставить вторую у окна.",
+                               inventory_operation="place", item_placement_detail="у окна",
+                               produced_item_action_index=0, produced_item_ordinal=1),
+            PlayerActionIntent(action_type="inventory", intent="Первую отдать Алисе.",
+                               inventory_operation="give", inventory_target_id=npc,
+                               produced_item_action_index=0, produced_item_ordinal=0),
+        ])
+        decision = TurnOutcomeDecision(action_outcomes=[
+            ActionOutcomeDecision(action_index=i, resolution="auto_success", observable_outcome=outcome)
+            for i, outcome in enumerate(["Готовы две порции.", "Вторая у окна.", "Алиса берёт первую."])
+        ], item_introductions=[
+            PlannedItemIntroduction(canonical_name="Чашка чая", owned_by_player=True,
+                                    after_action_index=0, evidence="Готовы две порции.") for _ in range(2)
+        ])
+        execution = await _execute(session, cid, scene, contract, decision)
+        assert execution.completed_steps == 3
+        second, first = [str(step.item_id) for step in execution.steps[1:]]
+        assert len({previous, second, first}) == 3
+        await ActionSequenceExecutor(session).mark_applied(execution.sequence_id)
+        await session.commit()
+    async with file_db() as check:
+        assert (await check.get(Item, first)).current_owner_id == str(npc)
+        placed = await check.get(Item, second)
+        assert (placed.current_location_id, placed.placement_detail) == (str(room), "у окна")
+        assert (await check.get(Item, previous)).current_location_id == str(remote)
+        await ActionSequenceExecutor(check).undo_applied(execution.sequence_id)
+        await check.commit()
+    async with file_db() as check:
+        assert await check.get(Entity, first) is None
+        assert await check.get(Entity, second) is None
+        assert (await check.get(Item, previous)).current_location_id == str(remote)

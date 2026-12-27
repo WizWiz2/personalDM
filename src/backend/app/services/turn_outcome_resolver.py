@@ -181,8 +181,8 @@ Every persistent physical artifact created by an action also needs item_introduc
 of how ordinary its material is. An object the player can keep, place or use later is state-bearing,
 not backdrop. Distinguish mentioning an object from actually producing one; never promise an
 unregistered physical result. Do not recreate an already registered artifact on subsequent turns.
-Set after_action_index to the act that actually creates/finds it. A newly produced distinct artifact
-needs a designation distinct from already registered items, even when their contents are the same.
+Set after_action_index to the act that actually creates/finds it. Distinct objects explicitly produced by
+item_creation can share a name. Their source index and ordinal identify each new object.
 For a new written artifact, written_content is its complete literal text, including the text the
 human explicitly writes. Persist it at the creation source, not as a property of its source material.
 For a faithful reproduction, copy_of_item_id is the existing original's ID; do not invent its content.

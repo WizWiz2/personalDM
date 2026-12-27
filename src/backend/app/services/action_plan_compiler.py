@@ -426,26 +426,30 @@ class ActionPlanCompiler:
         discovery_steps: list[int] = []
         introductions = [item.model_copy(deep=True) for item in decision.item_introductions]
         created_by_source = {}
-        if any(item.after_action_index is not None for item in introductions):
-            known = (await self._session.execute(select(Entity).where(
-                Entity.campaign_id == str(campaign_id), Entity.entity_type == "item"
-            ))).scalars().all()
-            occupied = {identity_key(name) for entity in known for name in (
-                entity.canonical_name, *json.loads(entity.aliases or "[]"))}
-            for introduction in introductions:
-                source = introduction.after_action_index
-                if source is None:
-                    continue
-                if source >= len(contract.actions):
-                    raise PlanContractError("Item creation refers to a nonexistent source action")
-                if outcome_by_index[source].resolution != "auto_success":
-                    continue
+        discovery_names = None
+        for introduction in introductions:
+            source = introduction.after_action_index
+            if source is None:
+                continue
+            if source >= len(contract.actions):
+                raise PlanContractError("Item creation refers to a nonexistent source action")
+            if outcome_by_index[source].resolution != "auto_success":
+                continue
+            # Explicit creation allocates a distinct identity per source and
+            # ordinal. Only legacy discoveries lack that proof of newness.
+            if contract.actions[source].expected_effect != "item_creation" and introduction.taken_from_item_id is None:
+                if discovery_names is None:
+                    known = await self._session.execute(select(Entity.canonical_name, Entity.aliases).where(
+                        Entity.campaign_id == str(campaign_id), Entity.entity_type == "item"
+                    ))
+                    discovery_names = {identity_key(label) for name, aliases in known
+                                       for label in (name, *json.loads(aliases or "[]"))}
                 key = identity_key(introduction.canonical_name)
-                if key in occupied and introduction.taken_from_item_id is None:
+                if key in discovery_names:
                     raise PlanContractError("A new artifact requires an identity distinct from existing items")
-                occupied.add(key)
-                introduction.reserved_item_id = uuid4()
-                created_by_source.setdefault(source, []).append(introduction)
+                discovery_names.add(key)
+            introduction.reserved_item_id = uuid4()
+            created_by_source.setdefault(source, []).append(introduction)
 
         def produced_identity(reference, current_index, ordinal=None):
             artifacts = created_by_source.get(reference, ())
