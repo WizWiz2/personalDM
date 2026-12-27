@@ -20,8 +20,9 @@ from app.services.turn_undo_service import TurnUndoService
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("via_panel", [True, False])
 async def test_undo_discards_failed_orphan_without_touching_previous_pair(
-    db_session: AsyncSession,
+    db_session: AsyncSession, client, via_panel,
 ):
     campaign_id = uuid4()
     campaigns = CampaignRepository(db_session)
@@ -76,8 +77,12 @@ async def test_undo_discards_failed_orphan_without_touching_previous_pair(
     )
     await db_session.commit()
 
-    success = await TurnUndoService(db_session).undo_last_pair(campaign_id)
-    assert success is True
+    if via_panel:
+        url = f"/api/campaigns/{campaign_id}/turns/generation/{failed_run.id}/discard"
+        assert client.post(url).status_code == 200
+        assert client.post(url).status_code == 409
+    else:
+        assert await TurnUndoService(db_session).undo_last_pair(campaign_id)
     await db_session.commit()
 
     refreshed_orphan = await turns.get_by_id(orphan.id)
@@ -136,3 +141,31 @@ async def test_undo_clears_failed_generation_when_turn_already_undone(
         )
     ).scalar_one_or_none()
     assert remaining is None
+
+
+@pytest.mark.asyncio
+async def test_discard_is_scoped_to_visible_failure_and_never_undoes_new_pair(client, db_session):
+    campaign_id = uuid4()
+    await CampaignRepository(db_session).create(campaign_id, CampaignCreate(name="Stale panel"))
+    turns = TurnRepository(db_session)
+    runs = GenerationRunRepository(db_session)
+    user = await turns.create(campaign_id, TurnCreate(role="user", content="Wait"))
+    await turns.mark_failed(user.id)
+    failed = await runs.create(campaign_id, user.id)
+    await runs.set_status(failed.id, "failed")
+    await db_session.commit()
+    endpoint = f"/api/campaigns/{campaign_id}/turns/generation"
+    assert client.post(f"{endpoint}/{uuid4()}/discard").status_code == 409
+    assert (await turns.get_by_id(user.id)).status == "failed"
+
+    newer = await turns.create(campaign_id, TurnCreate(role="user", content="Go"))
+    reply = await turns.create(campaign_id, TurnCreate(
+        role="assistant", content="Done", parent_turn_id=newer.id,
+    ))
+    current = await runs.create(campaign_id, newer.id)
+    await runs.set_status(current.id, "completed", assistant_turn_id=reply.id)
+    await db_session.commit()
+    assert client.post(f"{endpoint}/{failed.id}/discard").status_code == 409
+    db_session.expire_all()
+    pair = await turns.get_latest_undoable_pair(campaign_id)
+    assert pair and (pair[0].id, pair[1].id) == (newer.id, reply.id)

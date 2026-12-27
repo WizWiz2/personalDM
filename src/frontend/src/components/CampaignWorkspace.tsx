@@ -71,12 +71,14 @@ export function CampaignWorkspace() {
   }, [campaignId])
 
   useEffect(() => {
-    if (generation?.status !== 'running') return
+    const failed = generation?.status === 'failed' || generation?.status === 'cancelled'
+    if (!failed && generation?.status !== 'running') return
     let active = true
     const poll = async () => {
       try {
         const fresh = await getLatestGeneration(campaignId)
         if (!active) return
+        if (failed && fresh?.id === generation?.id && fresh?.status === generation?.status) return
         setGeneration(fresh)
         if (fresh && fresh.status !== 'running') {
           await refreshCampaign().catch(() => undefined)
@@ -86,10 +88,12 @@ export function CampaignWorkspace() {
         // down the campaign workspace while the backend may still be generating.
       }
     }
-    const timer = window.setInterval(() => { void poll() }, 900)
+    const timer = window.setInterval(() => { void poll() }, failed ? 5000 : 900)
+    if (failed) window.addEventListener('focus', poll)
     return () => {
       active = false
       window.clearInterval(timer)
+      window.removeEventListener('focus', poll)
     }
   }, [campaignId, generation?.id, generation?.status])
 

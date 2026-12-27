@@ -31,7 +31,9 @@ class TurnUndoService:
         self._scenes = SceneRepository(session)
         self._bridges = SceneBridgeService(session)
 
-    async def discard_failed_orphan_turn(self, campaign_id: UUID) -> bool:
+    async def discard_failed_orphan_turn(
+        self, campaign_id: UUID, *, expected_run_id: UUID | None = None,
+    ) -> bool:
         """Remove a failed/cancelled orphan user turn + its generation_run.
 
         Retry/Remove in the GUI must never undo the previous completed pair. When the latest
@@ -43,6 +45,8 @@ class TurnUndoService:
         if not latest:
             return False
         run = latest[0]
+        if expected_run_id is not None and run.id != expected_run_id:
+            return False
         if run.status not in {"failed", "cancelled"}:
             return False
         if run.assistant_turn_id is not None:

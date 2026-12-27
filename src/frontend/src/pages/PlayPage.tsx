@@ -417,6 +417,20 @@ export function PlayPage() {
     } catch (err) { setError(readableError(err)) }
   }
 
+  const discardFailedTurn = async () => {
+    if (busy || !failedGeneration) return
+    try {
+      await api.discardFailedRun(campaign.id, failedGeneration.id)
+      setAcceptedTurn(null)
+      window.sessionStorage.removeItem(acceptedKey)
+      await load(false)
+    } catch (err) {
+      setError(readableError(err))
+    } finally {
+      await refreshGeneration().catch(() => undefined)
+    }
+  }
+
   const retryFailedTurn = async () => {
     if (busy || !failedGeneration) return
     // Failed turns are active_only=false in history; timeline often lacks them after reload.
@@ -442,7 +456,7 @@ export function PlayPage() {
     stickToBottomRef.current = true
     setStickToBottom(true)
     try {
-      await api.undoTurn(campaign.id)
+      await api.discardFailedRun(campaign.id, failedGeneration.id)
       setAcceptedTurn(null)
       window.sessionStorage.removeItem(acceptedKey)
       const accepted = await submitDetachedTurn(campaign.id, raw)
@@ -554,7 +568,7 @@ export function PlayPage() {
                 <button className="btn primary" type="button" disabled={busy} onClick={() => void retryFailedTurn()}>
                   Повторить ход
                 </button>
-                <button className="btn" type="button" disabled={busy} onClick={() => void undo()}>
+                <button className="btn" type="button" disabled={busy} onClick={() => void discardFailedTurn()}>
                   Убрать неудачный ход
                 </button>
               </div>

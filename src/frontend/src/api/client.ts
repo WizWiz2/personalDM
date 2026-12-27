@@ -176,6 +176,8 @@ export const api = {
     request<Turn[]>(
       `/api/campaigns/${campaignId}/turns?limit=${limit}&active_only=${activeOnly}&channel=${channel}`,
     ),
+  discardFailedRun: (campaignId: UUID, runId: UUID) =>
+    request<{ success: boolean }>(`/api/campaigns/${campaignId}/turns/generation/${runId}/discard`, { method: 'POST' }),
   undoTurn: (campaignId: UUID) =>
     request<{ success: boolean }>(`/api/campaigns/${campaignId}/turns/undo`, { method: 'POST' }),
   stopGeneration: (campaignId: UUID) =>
