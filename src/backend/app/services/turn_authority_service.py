@@ -119,12 +119,24 @@ class TurnAuthorityService:
             )
 
         world_move = None
+        deadlines = []
+        momentum = WorldMomentumService(self._session)
+        window = plan.phase_window if plan else None
+        schedule = []
+        if plan and effective_scene_id and (window or (plan.world_move and plan.world_move.deadline_id)):
+            schedule = await momentum.scheduled_deadlines(campaign_id)
+        if (window and target_state and plan.resolution not in {"failure", "uncertain"}
+                and not plan.narration_policy.pending_player_choice):
+            steps = (plan.scene_transition.execution_report or {}).get("steps", [])
+            deadlines = await momentum.reached_deadlines(
+                campaign_id, trigger_turn_id, window, target_state.world_time_label, schedule,
+                multiple_steps=sum(bool(step.get("transition_id")) for step in steps) > 1,
+            )
         if plan and plan.world_move and effective_scene_id:
             candidate = plan.world_move
-            momentum = WorldMomentumService(self._session)
             if candidate.deadline_id:
                 matches = [
-                    d for d in await momentum.scheduled_deadlines(campaign_id)
+                    d for d in schedule
                     if d["deadline_id"] == str(candidate.deadline_id)
                     and candidate.kind == "deadline" and not candidate.actor_id
                     and candidate.source == d["source"] and candidate.outcome == d["outcome"]
@@ -190,6 +202,12 @@ class TurnAuthorityService:
                 and not plan.narration_policy.pending_player_choice
             ):
                 world_move = candidate
+
+        # A clock proposal is advisory. Only executed phases supply the ordered receipts.
+        if window and world_move and world_move.deadline_id and world_move.due_phase:
+            world_move = None
+        if world_move is None and deadlines:
+            world_move = deadlines.pop(0)
 
         present_names = list(target_state.participant_names) if target_state else []
         present_keys = {identity_key(value) for value in present_names}
@@ -347,6 +365,7 @@ class TurnAuthorityService:
                                 if plan and plan.resolution not in {"failure", "uncertain"} else []),
             object_names=(list(target_state.object_names) if target_state else []),
             world_move=world_move,
+            additional_deadlines=deadlines,
             resolution=(plan.resolution if plan else "conversation"),
             identity_reveal_requested=(
                 bool(plan and (plan.personal_name_revealed or plan.identity_reveal_requested))
@@ -355,7 +374,7 @@ class TurnAuthorityService:
             observable_consequences=(
                 [
                     value for value in plan.observable_consequences
-                    if not (plan.world_move and world_move is None and value == plan.world_move.outcome)
+                    if not (plan.world_move and plan.world_move != world_move and value == plan.world_move.outcome)
                 ] if plan else []
             ),
             character_beats=(list(plan.character_beats) if plan else []),

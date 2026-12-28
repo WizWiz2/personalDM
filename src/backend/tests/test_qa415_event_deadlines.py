@@ -149,3 +149,80 @@ async def test_published_event_and_deadline_retract_together_and_can_recur(file_
             assert await session.get(Event, key) is None
             assert (await session.get(TruthEventRecord, active.event_id)).status == "reverted"
             assert await WorldMomentumService(session).scheduled_deadlines(cid) == [deadline]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("phases", [["morning"], ["dawn", "morning"]])
+async def test_crossed_and_simultaneous_phase_deadlines_publish_in_order_and_undo(file_db, monkeypatch, phases):
+    from app.models.player_intent import ActionOutcomeDecision
+    from app.services.authority_narration_pipeline import AuthorityNarrationPipeline, AuthorityNarrationResult
+    from app.services.narration_publication_guard import NarrationPublicationGuard
+    from app.services.scene_state_service import SceneStateService
+    from app.services.turn_saga import TurnSaga
+    from app.services.turn_undo_service import TurnUndoService
+
+    effects = ["Касса прекратила продажу.", "Закончился приём писем.", "Началась посадка на паром."]
+    schedule = [{"due_phase": phase, "consequence": effect, "source": SOURCE}
+                for phase, effect in zip(["morning", "dawn", "dawn"], effects)]
+    async with file_db() as session:
+        cid, scene, *_ = await _setup(session, schedule)
+        clock = await SceneStateService(session).ensure_runtime_state(scene)
+        clock.world_time_label = "night"
+        await session.commit()
+        keys = [d["deadline_id"] for d in await WorldMomentumService(session).scheduled_deadlines(cid)]
+
+    async def plan(self, **kw):
+        contract = PlayerIntentContract(summary="Ожидаю открытия.", actions=[
+            {"action_type": "wait", "intent": "Ожидаю.", "time_after": phase} for phase in phases
+        ])
+        snapshot = await WorldMomentumService(self._session).snapshot(cid, scene)
+        decision = apply_due_deadline(TurnOutcomeDecision(
+            resolution="sequence",
+            action_outcomes=[ActionOutcomeDecision(action_index=i, resolution="auto_success",
+                observable_outcome="Время прошло.", safe_mundane=True) for i in range(len(phases))]
+        ), contract, snapshot)
+        return await ActionPlanCompiler(self._session).compile(cid, contract, decision), {}
+
+    async def generate(self, **kw):
+        return AuthorityNarrationResult(text="За окном тихо.", telemetry={})
+
+    monkeypatch.setattr(TurnSaga, "_plan", plan)
+    monkeypatch.setattr(AuthorityNarrationPipeline, "generate", generate)
+    result = await _play(file_db, cid, scene)
+    assert "Generation failed" not in result, result
+    async with file_db() as session:
+        from app.models.turn_authority import TurnAuthority
+        turn = await session.scalar(select(Turn).where(Turn.role == "assistant"))
+        authority = TurnAuthority.model_validate(json.loads(turn.context_snapshot)["turn_authority"])
+        assert authority.scene_time == "morning"
+        assert authority.outcome_preview()[-3:] == [effects[1], effects[2], effects[0]]
+        text = NarrationPublicationGuard.include_critical_world_outcome(authority, "Утро.")
+        assert all(text.count(effect) == 1 for effect in effects)
+        events = (await session.scalars(select(Event).where(Event.id.in_(keys)).order_by(Event.created_at))).all()
+        assert [e.id for e in events] == [keys[1], keys[2], keys[0]]
+        assert [e.world_time for e in events] == ["dawn", "dawn", "morning"]
+        assert len(events) == 3 and all(json.loads(e.source_turns) == [turn.id] for e in events)
+        assert not await WorldMomentumService(session).scheduled_deadlines(cid)
+        assert await TurnUndoService(session).undo_last_pair(cid)
+        await session.commit()
+    async with file_db() as check:
+        assert (await SceneStateService(check).get(cid, scene)).world_time_label == "night"
+        assert [d["deadline_id"] for d in await WorldMomentumService(check).scheduled_deadlines(cid)] == keys
+
+
+@pytest.mark.asyncio
+async def test_confirmed_occurrence_does_not_disappear_when_clock_is_due(db_session):
+    from app.services.scene_state_service import SceneStateService
+    from tests.test_qa415_meetings import _authority
+    phase = {"due_phase": "night", "source": SOURCE, "consequence": "Смена смотрителя закончилась."}
+    cid, scene, *_ = await _setup(db_session, [DUE, phase])
+    clock = await SceneStateService(db_session).ensure_runtime_state(scene)
+    clock.world_time_label = "night"
+    await db_session.commit()
+    plan = await _plan(db_session, cid, scene)
+    authority = await _authority(db_session, cid, scene, plan)
+    assert authority.world_move.due_event is not None
+    assert phase["consequence"] in authority.observable_consequences
+    for payload in (authority.validator_payload(), authority.narrator_payload()):
+        assert [d["outcome"] for d in payload["additional_deadlines"]] == [phase["consequence"]]
+    assert authority.world_move.outcome in authority.observable_consequences

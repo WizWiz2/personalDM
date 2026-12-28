@@ -49,13 +49,11 @@ class NarrationPublicationGuard:
         must remain visibly present. This is deterministic publication, not an
         extra opportunity for the model to change the outcome.
         """
-        move = authority.world_move
-        if move is None or move.kind != "deadline":
-            return text
-        outcome = move.outcome.strip()
-        if not outcome or outcome.casefold() in text.casefold():
-            return text
-        return f"{text.rstrip()}\n\n{outcome}"
+        for move in authority.deadline_moves():
+            outcome = move.outcome.strip()
+            if outcome and outcome.casefold() not in text.casefold():
+                text = f"{text.rstrip()}\n\n{outcome}"
+        return text
 
     @classmethod
     def confirmed_outcomes(cls, authority: TurnAuthority) -> list[str]:

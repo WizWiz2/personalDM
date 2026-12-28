@@ -16,7 +16,7 @@ from app.db.tables import Campaign, Character, Entity, Item, Turn
 from app.models.addressed_response import AddressedResponse
 from app.models.player_intent import ActionOutcomeDecision, PlayerIntentContract, TurnOutcomeDecision
 from app.models.turn import ChatMessage
-from app.models.turn_authority import PlannedWorldMove
+from app.models.turn_authority import PhaseWindow, PlannedWorldMove
 from app.services.action_plan_compiler import ActionPlanCompiler
 from app.services.entity_identity import exact_identity_matches
 from app.services.legacy_fact_migration import migrate_legacy_facts
@@ -30,6 +30,7 @@ from app.services.master_director import (
     select_director_moves,
 )
 from app.services.master_service import MasterService
+from app.services.scene_state_service import SceneStateService
 from app.services.planning_context import action_reference_catalog
 from app.services.player_intent_interpreter import PlayerIntentInterpreter, is_mundane_contract
 from app.services.provider_request_timing import local_span
@@ -65,9 +66,18 @@ def apply_due_deadline(
         # the executor's actual clock, including a refusal to advance.
         due = next((d for d in momentum["scheduled_deadlines"]
                     if d["due_phase"] == phase), None)
-    if not isinstance(due, dict) or contract.pending_player_choice:
+    if contract.pending_player_choice or decision.resolution in {"failure", "uncertain"}:
         return decision
-    if decision.resolution in {"failure", "uncertain"}:
+    if phase or due:
+        ids = [d["deadline_id"] for d in momentum.get("scheduled_deadlines", ())
+               if d.get("due_phase") and d.get("deadline_id")]
+        if ids:
+            decision = decision.model_copy(update={"phase_window": PhaseWindow(
+                initial_phase=SceneStateService.normalize_day_part(momentum.get("world_time_label")),
+                deadline_ids=ids,
+            )})
+    # Keep any independent development. Authority replays the actual clock after the steps.
+    if decision.world_move or not isinstance(due, dict):
         return decision
     existing = list(decision.observable_consequences)
     consequence = due["outcome"]

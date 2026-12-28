@@ -16,8 +16,10 @@ from app.db.repositories.scene_repo import SceneRepository
 from app.db.repositories.campaign_setup_repo import CampaignSetupRepository
 from app.models.session_zero_interview import SessionZeroDeadline
 from app.services.scene_state_service import SceneStateService
+from app.db.action_sequence_table import ActionSequence, ActionStep
+from app.db.scene_transition_table import SceneTransition
 from app.db.scene_location_table import SceneLocationLink
-from app.models.turn_authority import WorldThreadClosure
+from app.models.turn_authority import PhaseWindow, PlannedWorldMove, WorldThreadClosure
 from app.db.scene_state_table import LocationExit, SceneRuntimeState
 from app.db.truth_engine_table import TruthEventRecord, WorldThread
 from app.services.legacy_thesis_migration import LEGACY_THREAD_KEY_PREFIX, MIGRATION_KEY as LEGACY_THESIS_MIGRATION_KEY
@@ -67,6 +69,40 @@ class WorldMomentumService:
                            "outcome": outcome, "due_phase": deadline.due_phase,
                            **({"due_event": deadline.due_event.model_dump()} if deadline.due_event else {})})
         return result
+
+    async def reached_deadlines(
+        self, campaign_id: UUID, turn_id: UUID, window: PhaseWindow, final_time: str | None,
+        schedule: list[dict], *, multiple_steps: bool,
+    ) -> list[PlannedWorldMove]:
+        """Expand confirmed forward clock changes. An unknown start establishes no prior interval."""
+        phases = SceneStateService.TIME_PHASES
+        visited = [window.initial_phase] if window.initial_phase else []
+        points = []
+        if multiple_steps:
+            points = list(await self._session.scalars(
+                select(SceneTransition.time_after)
+                .join(ActionStep, ActionStep.transition_id == SceneTransition.id)
+                .join(ActionSequence, ActionSequence.id == ActionStep.sequence_id)
+                .where(ActionSequence.campaign_id == str(campaign_id),
+                       ActionSequence.trigger_turn_id == str(turn_id),
+                       ActionStep.status == "completed", SceneTransition.time_after.is_not(None),
+                       SceneTransition.status.in_(("prepared", "applied")))
+                .order_by(ActionStep.step_index)
+            ))
+        for point in [*points, final_time]:
+            end = SceneStateService.normalize_day_part(point)
+            if not end:
+                continue
+            if not visited:
+                visited.append(end)
+            while visited[-1] != end:
+                visited.append(phases[(phases.index(visited[-1]) + 1) % len(phases)])
+        allowed = {str(key) for key in window.deadline_ids}
+        return [
+            PlannedWorldMove.model_validate(entry)
+            for phase in dict.fromkeys(visited) for entry in schedule
+            if entry["deadline_id"] in allowed and entry["due_phase"] == phase
+        ]
 
     async def grounded_closures(
         self, campaign_id: UUID, scene_id: UUID | None, reviews: list[WorldThreadClosure],

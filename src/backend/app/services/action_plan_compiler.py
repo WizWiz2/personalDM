@@ -892,6 +892,7 @@ class ActionPlanCompiler:
             item_introductions=introductions,
             place_introductions=decision.place_introductions,
             world_move=decision.world_move,
+            phase_window=decision.phase_window,
             world_thread_closures=decision.world_thread_closures,
             opened_threads=decision.opened_threads,
             established_facts=decision.established_facts,

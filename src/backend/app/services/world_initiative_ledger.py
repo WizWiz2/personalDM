@@ -84,7 +84,7 @@ class WorldInitiativeLedger:
                 Event.campaign_id == str(authority.campaign_id),
                 Event.event_type.like("world_initiative:%"),
                 Event.source_turns == provenance,
-            )
+            ).order_by(Event.created_at).limit(1)
         )
         if existing:
             return UUID(existing)
@@ -135,17 +135,23 @@ class WorldInitiativeLedger:
                     payload={"deadline_id": str(move.deadline_id), "trigger": move.due_event.model_dump()},
                 ),
             )
-        created = await EventRepository(self._session).create(
-            authority.campaign_id,
-            EventCreate(
-                event_type=f"world_initiative:{move.kind}",
-                description=f"{move.source}\n{move.outcome}",
-                world_time=authority.scene_time,
-                location_id=location_id,
-                participant_ids=[move.actor_id] if move.actor_id else [],
-                importance="normal",
-            ),
-            source_turns=[assistant_turn_id],
-            event_id=move.deadline_id if move.kind == "deadline" else None,
-        )
-        return created.id
+        primary_id = None
+        for index, item in enumerate([move, *authority.additional_deadlines]):
+            if index and (item.kind != "deadline" or not item.deadline_id or not item.due_phase):
+                raise ValueError("Invalid phase receipt")
+            created = await EventRepository(self._session).create(
+                authority.campaign_id,
+                EventCreate(
+                    event_type=f"world_initiative:{item.kind}",
+                    description=f"{item.source}\n{item.outcome}",
+                    world_time=item.due_phase or authority.scene_time,
+                    location_id=location_id if not index else None,
+                    participant_ids=[item.actor_id] if item.actor_id else [],
+                    importance="normal",
+                ),
+                source_turns=[assistant_turn_id],
+                event_id=item.deadline_id if item.kind == "deadline" else None,
+            )
+            if not index:
+                primary_id = created.id
+        return primary_id

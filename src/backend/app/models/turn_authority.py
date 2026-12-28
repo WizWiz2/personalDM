@@ -79,6 +79,13 @@ class PlannedItemIntroduction(BaseModel):
         return self
 
 
+class PhaseWindow(BaseModel):
+    """Clock and pending schedule identities frozen before execution."""
+
+    initial_phase: Literal["dawn", "morning", "day", "evening", "night"] | None
+    deadline_ids: list[UUID] = Field(min_length=1, max_length=4)
+
+
 class PlannedWorldMove(BaseModel):
     """A sourced, nonphysical independent development of an existing story thread.
 
@@ -252,6 +259,8 @@ class TurnAuthority(BaseModel):
     allowed_new_items: list[PlannedItemIntroduction] = Field(default_factory=list)
     allowed_new_places: list[PlannedPlaceIntroduction] = Field(default_factory=list)
     world_move: PlannedWorldMove | None = None
+    additional_deadlines: list[PlannedWorldMove] = Field(default_factory=list, max_length=4)
+
     world_thread_closures: list[WorldThreadClosure] = Field(default_factory=list, max_length=12)
     opened_threads: list[OpenedThread] = Field(default_factory=list, max_length=1)
     established_facts: list[FactClaim] = Field(default_factory=list, max_length=4)
@@ -290,22 +299,28 @@ class TurnAuthority(BaseModel):
             "Действие не удалось завершить; нужно уточнить следующий шаг."
         )
 
+    def deadline_moves(self) -> list[PlannedWorldMove]:
+        primary = [self.world_move] if self.world_move and self.world_move.kind == "deadline" else []
+        return [*primary, *self.additional_deadlines]
+
     @model_validator(mode="after")
     def executed_sequence_owns_outcomes(self):
         """Executed steps, never Planner prose, own the observable surface of a sequence."""
         sequence = self.action_sequence or {}
         steps = sequence.get("steps")
         if not isinstance(steps, list) or not steps:
-            if self.world_move and self.world_move.due_event and self.world_move.outcome not in self.observable_consequences:
-                self.observable_consequences.append(self.world_move.outcome)
+            for move in self.deadline_moves():
+                if move.outcome not in self.observable_consequences:
+                    self.observable_consequences.append(move.outcome)
             return self
 
         # A custody failure can skip only dependent receipts. Use the same
         # executed subset as the preview and validator, even after a refusal.
         receipts = self.executed_steps()
         executed = list(dict.fromkeys(step["outcome"] for step in receipts if step["outcome"]))
-        if self.world_move and self.world_move.kind == "deadline" and self.world_move.outcome not in executed:
-            executed.append(self.world_move.outcome)
+        for move in self.deadline_moves():
+            if move.outcome not in executed:
+                executed.append(move.outcome)
         self.observable_consequences = executed
 
         if any(step["status"] == "blocked" for step in receipts):
@@ -500,6 +515,8 @@ class TurnAuthority(BaseModel):
                 "speaker": self.addressed_response.speaker_name,
                 "consequences": self.observable_consequences,
             }} if self.addressed_response and self.addressed_response.request_outcome else {}),
+            **({"additional_deadlines": [d.model_dump(mode="json") for d in self.additional_deadlines]}
+               if self.additional_deadlines else {}),
             "approved_world_move": (
                 self.world_move.model_dump(mode="json") if self.world_move else None
             ),

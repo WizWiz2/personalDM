@@ -14,6 +14,7 @@ from app.models.turn_authority import (
     PlannedItemIntroduction,
     PlannedNpcIntroduction,
     PlannedPlaceIntroduction,
+    PhaseWindow,
     PlannedWorldMove,
 )
 from app.providers.llm_provider import LLMProvider, LLMProviderError
@@ -131,6 +132,7 @@ class CoordinatedTurnPlan(TurnPlan):
     )
     place_introductions: list[PlannedPlaceIntroduction] = Field(default_factory=list, max_length=1)
     world_move: PlannedWorldMove | None = None
+    phase_window: PhaseWindow | None = None
     addressed_response_requested: bool = False
     addressed_response: AddressedResponse | None = None
     personal_name_revealed: bool = False
