@@ -79,12 +79,18 @@ def segment_actor_response(assistant_content: str, *, max_segments: int = 20) ->
     return candidates
 
 
+def quotation_ranges(text: str):
+    """Verbatim offsets inside quotation marks, independent of speaker or meaning."""
+    for match in _QUOTE_RE.finditer(text or ""):
+        yield match.span(match.lastindex)
+
+
 def speech_spans(text: str) -> list[str]:
     """Direct speech by typography alone: quoted spans, and dialogue lines opened by a dash. Inside
     either, a spaced dash after a punctuation mark switches between the speaker and the author."""
     spans: list[str] = []
-    for match in _QUOTE_RE.finditer(text or ""):
-        spans += _speaker_parts(next(g for g in match.groups() if g is not None), 0)
+    for start, end in quotation_ranges(text):
+        spans += _speaker_parts(text[start:end], 0)
     for line in (text or "").splitlines():
         line = line.strip()
         if line and unicodedata.category(line[0]) == "Pd":

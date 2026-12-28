@@ -92,3 +92,119 @@ def test_a_failed_or_unlocated_step_is_no_local_movement_authority(status, origi
     with pytest.raises(ValidationError):
         _judge(auth, "Ирма вышла.", location_change_claims=[
             {"sentence": "S0", "within_step": "A0", "actor_id": str(hero)}])
+
+
+RECORD = "22:00. Старший смены Лин Орда, восточный пост"
+CITATION = f"На листе указано: «{RECORD}»."
+
+
+def _reading(cid=None, turn=None, *, documented=False):
+    from app.models.item_state import ItemStateSnapshot
+
+    return TurnAuthority(
+        campaign_id=cid or uuid4(), trigger_turn_id=turn or uuid4(), player_input="Читаю запись.",
+        present_character_names=["Старший смены"], player_character_name="Рем",
+        scene_disposition="sequence", target_location_path=["Рубка"],
+        item_states=[ItemStateSnapshot(item_id=uuid4(), name="Ведомость", location_name="Рубка",
+                    revealed_content=RECORD if documented else None,
+                    content_source_step_id=uuid4() if documented else None)],
+        action_sequence={"steps": [
+            {"action_type": "interaction", "status": "completed", "observable_outcome": "Лист развёрнут."},
+            {"action_type": "observation", "status": "completed", "observable_outcome": CITATION},
+            {"action_type": "observation", "status": "blocked", "public_blocking_reason": "Печать стёрлась."},
+        ]},
+    )
+
+
+@pytest.mark.parametrize("ref", ["A1", "I0"])
+def test_attributed_record_is_not_a_cast_rename_and_needs_verbatim_evidence(ref):
+    auth = _reading(documented=ref == "I0")
+    before = auth.model_dump()
+    mention = {"sentence": "S1", "quoted_from": ref, "name": "Лин Орда"}
+    assert _judge(auth, CITATION, names_given=[mention]).verdict == "pass"
+    assert auth.model_dump() == before
+    for forged in [CITATION.replace("восточный", "западный"), CITATION.replace("«", "").replace("»", "")]:
+        assert _judge(auth, forged, names_given=[mention]).verdict == "repair_required"
+    rename = {"sentence": "S1", "who": "Старший смены", "name": "Лин Орда"}
+    assert _judge(auth, CITATION, names_given=[rename]).verdict == "repair_required"
+    with pytest.raises(ValidationError):
+        _judge(auth, CITATION, names_given=[dict(mention, who="Старший смены")])
+    for bad in ("A0", "A2", "I5", "F1"):
+        with pytest.raises(ValidationError):
+            _judge(auth, CITATION, names_given=[dict(mention, quoted_from=bad)])
+    assert _judge(auth, CITATION, names_given=[mention], canon_conflicts=[
+        {"sentence": "S1", "contradicts": "I0"}]).verdict == "repair_required"
+
+
+def test_an_unrevealed_document_cannot_source_a_name_or_borrow_the_verified_prefix():
+    auth = _reading()
+    mention = {"sentence": "S1", "quoted_from": "I0", "name": "Лин Орда"}
+    with pytest.raises(ValidationError):
+        _judge(auth, CITATION, names_given=[mention])
+    continuation = "Лин Орда поднимает глаза."
+    forged = {"sentence": "S0", "quoted_from": "A1", "name": "Лин Орда"}
+    result = TurnAuthorityValidator._interpret(auth, continuation, {"names_given": [forged]}, CITATION)
+    assert result.verdict == "repair_required"
+    prefix, suffix = CITATION.split(". ", 1)
+    result = TurnAuthorityValidator._interpret(auth, suffix, {"names_given": [forged]}, prefix + ".")
+    assert result.verdict == "pass"
+
+
+@pytest.mark.asyncio
+async def test_document_repair_keeps_shown_prefix_and_persists_only_validated_text(file_db, monkeypatch):
+    import json
+
+    from app.db.narration_validation_table import NarrationValidationRun
+    from app.db.tables import Entity
+    from app.models.turn import ChatMessage
+    from app.services import provisional_narration
+    from app.services.authority_narration_pipeline import AuthorityNarrationPipeline
+    from tests.test_qa413_shown_prefix import _Narrator
+    from tests.test_round3_playability_recovery import _selection
+
+    opening = "Лист развёрнут под лампой."
+    rejected = "«Я Лин Орда», — представился старший смены."
+    shown = []
+    publish = provisional_narration.publish
+
+    def observe(turn_id, text):
+        publish(turn_id, text)
+        shown.append(provisional_narration.read(turn_id))
+
+    monkeypatch.setattr(provisional_narration, "publish", observe)
+
+    class Router:
+        async def resolve(self, cid, *args, **kwargs):
+            return _selection(cid)
+
+        async def generate_json(self, provider, selection, messages, **kwargs):
+            anchors = json.loads(messages[-1].content.rsplit("[SENTENCE ANCHORS]\n", 1)[1])
+            findings = []
+            for ref, sentence in anchors.items():
+                if sentence == rejected:
+                    findings.append({"sentence": ref, "who": "Старший смены", "name": "Лин Орда"})
+                elif "Лин Орда" in sentence:
+                    findings.append({"sentence": ref, "quoted_from": "A1", "name": "Лин Орда"})
+            return {"names_given": findings}
+
+    async with file_db() as session:
+        cid, scene, npc, *_ = await _world(session)
+        actor = await session.get(Entity, str(npc))
+        actor.canonical_name = "Старший смены"
+        user = await TurnRepository(session).create(cid, TurnCreate(role="user", content="Читаю запись.", scene_id=scene))
+        await session.commit()
+        try:
+            result = await AuthorityNarrationPipeline(
+                session, Router(), _Narrator([opening + " " + rejected, CITATION])
+            ).generate(campaign_id=cid, trigger_turn_id=user.id, scene_id=scene,
+                       narrator_selection=_selection(cid), narrator_messages=[ChatMessage(role="system", content="Рассказ")],
+                       authority=_reading(cid, user.id))
+            await session.commit()
+        finally:
+            provisional_narration.clear(user.id)
+    async with file_db() as check:
+        audit = await check.get(NarrationValidationRun, str(result.validation_run_id))
+        assert audit.status == "repaired" and audit.repair_attempts == 1
+        assert audit.final_text == result.text == opening + " " + CITATION
+        assert shown[0] == opening and all(result.text.startswith(part) for part in shown)
+        assert (await check.get(Entity, str(npc))).canonical_name == "Старший смены"

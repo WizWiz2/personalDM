@@ -11,7 +11,7 @@ from app.models.narration_validation import NarrationValidationResult, Narration
 from app.models.turn import ChatMessage
 from app.models.turn_authority import TurnAuthority
 from app.providers.llm_provider import LLMProvider, LLMProviderError
-from app.services.actor_turn_authority_guard import speech_spans
+from app.services.actor_turn_authority_guard import quotation_ranges, speech_spans
 from app.services.entity_identity import identity_key
 from app.services.llm_usage_tracker import record_decision
 from app.services.narration_validator import NarrationValidationError
@@ -48,6 +48,15 @@ def candidate_sentences(text: str) -> dict[str, str]:
     return {f"S{index}": sentence for index, sentence in enumerate(fragments)}
 
 
+def _quotation_sources(authority: TurnAuthority) -> dict[str, str]:
+    """Use the same turn-local IDs as validator_payload. Custody alone proves no contents."""
+    sources = {f"I{i}": state.revealed_content for i, state in enumerate(authority.item_states)
+               if state.revealed_content and state.content_source_step_id}
+    sources.update({f"A{i}": step["outcome"] for i, step in enumerate(authority.executed_steps())
+                    if step["status"] == "completed" and step["action_type"] == "observation" and step["outcome"]})
+    return sources
+
+
 def findings_model(authority: TurnAuthority, candidate_text: str) -> type[BaseModel]:
     """A violation is a prose ban and the anchor of the sentence committing it; a cast member's
     identity is a fact too, so every personal name the prose gives is bound to its cast name."""
@@ -67,6 +76,15 @@ def findings_model(authority: TurnAuthority, candidate_text: str) -> type[BaseMo
         who=(Literal[speakers] if speakers else str, ...),
         name=(str, Field(max_length=80, description="The personal name the prose gives them.")),
     )
+    records = tuple(_quotation_sources(authority))
+    if records:
+        naming = naming | create_model(
+            "QuotedName", __config__=ConfigDict(extra="forbid"),
+            sentence=(Literal[sentences], ...),
+            quoted_from=(Literal[records], Field(description=(
+                "A verbatim quotation of this observed result or disclosed record, not a cast identity."))),
+            name=(str, Field(min_length=1, max_length=80)),
+        )
     refs = tuple(authority.citable_refs())
     conflict = create_model(
         "CanonConflict", __config__=ConfigDict(extra="forbid"),
@@ -92,12 +110,12 @@ def findings_model(authority: TurnAuthority, candidate_text: str) -> type[BaseMo
             "location_change_claims": (list[motion], Field(default_factory=list, max_length=12)),
         } if not authority.has_location_change_authority() else {}),
         names_given=(list[naming], Field(default_factory=list, max_length=4, description=(
-            "Each personal name the candidate gives a cast member here (self-introduction or "
-            "narration) that differs from their cast name. [] if none."))),
+            "Names given to cast members use who. Names only quoted from an observed record "
+            "use quoted_from when available. [] if none."))),
     )
 
 
-def _expand(data: dict, candidate: str, authority: TurnAuthority) -> list[NarrationViolation]:
+def _expand(data: dict, candidate: str, authority: TurnAuthority, prefix: str = "") -> list[NarrationViolation]:
     """Anchored findings become full violations; an untyped personal name is an identity conflict."""
     sentences = candidate_sentences(candidate)
     allowed_names = {
@@ -109,6 +127,29 @@ def _expand(data: dict, candidate: str, authority: TurnAuthority) -> list[Narrat
         allowed_names.setdefault(response.speaker_name, {identity_key(response.speaker_name)}).add(
             identity_key(response.revealed_name)
         )
+    identity_conflicts = []
+    for item in data.get("names_given") or []:
+        anchor, name = sentences[item["sentence"]], item["name"]
+        if "quoted_from" in item:
+            # Check the exact quoted span at this anchor, including a quote begun in the
+            # verified prefix. A citation never grants the name to a cast member.
+            source = _quotation_sources(authority).get(item["quoted_from"], "")
+            whole = prefix + candidate
+            start = len(prefix) + candidate.index(anchor)
+            if name in anchor and any(
+                left <= start + anchor.index(name) and start + anchor.rindex(name) + len(name) <= right
+                and whole[left:right] in source for left, right in quotation_ranges(whole)
+            ):
+                continue
+            correction = f"Передай запись {item['quoted_from']} дословно, не присваивая имя участнику сцены."
+        else:
+            who = item["who"]
+            if identity_key(name) in allowed_names.get(who, {identity_key(who)}):
+                continue
+            correction = f"Не давай имени «{name}»: в фактах он «{who}»."
+        identity_conflicts.append(NarrationViolation(
+            violation_type="canon_conflict", evidence=anchor, correction=correction,
+        ))
     findings = data.get("violations") or []
     refs = authority.citable_refs()
     reported_movement = {item["sentence"] for item in findings if item["violation_type"] == "invalid_movement"}
@@ -127,12 +168,7 @@ def _expand(data: dict, candidate: str, authority: TurnAuthority) -> list[Narrat
         NarrationViolation(violation_type="canon_conflict", evidence=sentences[item["sentence"]],
                            correction=_canon_correction(authority, item["contradicts"], refs))
         for item in data.get("canon_conflicts") or []
-    ] + [
-        NarrationViolation(violation_type="canon_conflict", evidence=sentences[item["sentence"]],
-                           correction=f"Не давай имени «{item['name']}»: в фактах он «{item['who']}».")
-        for item in data.get("names_given") or []
-        if identity_key(item["name"]) not in allowed_names.get(item["who"], {identity_key(item["who"])})
-    ]
+    ] + identity_conflicts
 
 
 def _canon_correction(authority: TurnAuthority, ref: str, refs: dict[str, str]) -> str:
@@ -212,7 +248,9 @@ The typed facts define positions, custody and movement. Report ONLY these bans:
    A request_outcome records the addressed NPC's decision, not execution. Preserve its terms;
    an unchanged decision already stood before this turn.
    Registered character_aliases refer to the same cast member. A cast member's identity is a fact too: list in names_given any personal name the
-   prose gives them.
+   prose gives them. A name in a quoted record is a report, not an identity assignment.
+   Cite the observation or disclosed record with quoted_from. Never infer an alias from it.
+   A custody ref alone cannot contradict what was read.
 3. player_agency: prose gives the player character new speech, decisions, thoughts, feelings or
    voluntary actions beyond player_input. Rendering player_input itself, the world's result of it,
    and what the player character perceives is allowed. Only player_input authors the player
@@ -306,11 +344,12 @@ Do not flag them for wording alone. Leave both lists empty when neither issue ap
     def _interpret(
         authority: TurnAuthority, candidate_text: str, data: dict, context_prefix: str = "",
     ) -> NarrationValidationResult:
-        violations = _expand(data, candidate_text, authority)
+        prefix = f"{context_prefix} " if context_prefix.strip() else ""
+        violations = _expand(data, candidate_text, authority, prefix)
         result = NarrationValidationResult(verdict="repair_required" if violations else "pass",
                                            violations=violations[:12])
         # Speech spans are read over the whole published text: a quote may open in the prefix.
-        whole = f"{context_prefix} {candidate_text}" if context_prefix.strip() else candidate_text
+        whole = prefix + candidate_text
         result = four_bans_only(result, authority, whole)
         if not data.get("non_story_sentences"):
             return result
