@@ -174,7 +174,7 @@ export function MasterPicker({ campaignId, heading = 'Мастер игры', co
             <label>Коротко<textarea rows={2} value={customBlurb} onChange={(e) => setCustomBlurb(e.target.value)} /></label>
             <label>Бриф (1–3 абзаца)<textarea rows={5} value={customBrief} onChange={(e) => setCustomBrief(e.target.value)} /></label>
             <label>Голос<textarea rows={2} value={customVoice} onChange={(e) => setCustomVoice(e.target.value)} /></label>
-            <label>Фразы (по одной на строку)<textarea rows={3} value={customPhrases} onChange={(e) => setCustomPhrases(e.target.value)} /></label>
+            <label>Фразы для нулевой сессии и беседы с мастером (по одной на строку)<textarea rows={3} value={customPhrases} onChange={(e) => setCustomPhrases(e.target.value)} /></label>
             <label>Базовый пресет политики
               <select value={basePresetId} onChange={(e) => setBasePresetId(e.target.value)}>
                 {presets.map((preset) => (

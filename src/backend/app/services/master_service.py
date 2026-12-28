@@ -16,6 +16,7 @@ from app.models.game_master import (
     GameMasterPersona,
     MasterRhythmState,
     SetCampaignMasterRequest,
+    VoiceChannel,
 )
 from app.services.master_catalog import (
     clone_policy,
@@ -244,9 +245,9 @@ class MasterService:
         await self._session.flush()
         return True
 
-    async def narrator_persona_suffix(self, campaign_id: UUID) -> str:
+    async def persona_suffix(self, campaign_id: UUID, *, channel: VoiceChannel) -> str:
         current = await self.get(campaign_id)
-        return narrator_persona_block(current.resolved)
+        return narrator_persona_block(current.resolved.voice_for(channel))
 
 
 __all__ = ["GAME_MASTER_FIELD", "PENDING_DIRECTOR_FIELD", "MasterService"]

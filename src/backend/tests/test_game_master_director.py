@@ -26,7 +26,6 @@ from app.services.master_director import (
     advance_rhythm,
     apply_moves_to_narration_guidance,
     apply_moves_to_outcome_decision,
-    narrator_persona_block,
     pick_moves,
     sampling_seed,
     select_director_moves,
@@ -237,14 +236,36 @@ def test_structural_injection_changes_decision_fields_not_only_guidance() -> Non
     assert asserted.dramatic_mode == "tense"
 
 
-def test_narrator_persona_block_is_style_only() -> None:
-    master = get_preset("intrigue_puppeteer")
-    assert master is not None
-    block = narrator_persona_block(master)
-    assert "GAME MASTER PERSONA" in block
-    assert master.display_name in block
-    assert "not world facts" in block.lower() or "style only" in block.lower()
-    assert master.catchphrases[0] in block
+@pytest.mark.parametrize("master", list_presets(), ids=lambda master: master.id)
+def test_narrative_voice_keeps_persona_without_direct_address(master):
+    voice = master.voice_for("narrative")
+    assert voice.catchphrases == ()
+    assert (voice.id, voice.display_name, voice.brief, voice.voice_style) == (
+        master.id, master.display_name, master.brief, master.voice_style)
+    for channel in ("session_zero", "meta"):
+        assert master.voice_for(channel).catchphrases == tuple(master.catchphrases)
+
+
+@pytest.mark.asyncio
+async def test_custom_voice_survives_narrative_projection_and_reload(file_db):
+    from app.models.campaign import CampaignCreate
+    from app.services.campaign_service import CampaignService
+    from app.services.master_service import MasterService
+
+    custom = CustomMasterInput(
+        display_name="Лоцман", blurb="Знает каждую отмель.",
+        brief="Ход событий задают решения экипажа и условия плавания на реке.",
+        voice_style="Сухая речь со сдержанным юмором.", catchphrases=["Держи курс!"])
+    async with file_db() as session:
+        cid = (await CampaignService(session).create_campaign(CampaignCreate(name="Лоцман"))).id
+        saved = await MasterService(session).set_master(cid, SetCampaignMasterRequest(kind="custom", custom=custom))
+        assert saved.resolved.voice_for("narrative").catchphrases == ()
+        await session.commit()
+    async with file_db() as check:
+        current = (await MasterService(check).get(cid)).resolved
+        assert current == saved.resolved
+        assert current.voice_for("narrative").voice_style == custom.voice_style
+        assert current.voice_for("meta").catchphrases == tuple(custom.catchphrases)
 
 
 def test_custom_master_request_validation() -> None:

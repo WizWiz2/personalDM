@@ -13,6 +13,7 @@ from app.models.game_master import (
     DirectorMoveSelection,
     GameMasterPersona,
     MasterRhythmState,
+    MasterVoice,
     MovePolicy,
 )
 
@@ -325,14 +326,15 @@ def outcome_master_block(master: GameMasterPersona, moves: list[DirectorMove]) -
     )
 
 
-def narrator_persona_block(master: GameMasterPersona) -> str:
-    phrases = " | ".join(master.catchphrases[:5])
+def narrator_persona_block(master: MasterVoice) -> str:
+    phrases = " | ".join(master.catchphrases)
+    examples = f"Optional examples of direct address: {phrases}\n" if phrases else ""
     return (
         "\n[GAME MASTER PERSONA — style only, not world facts]\n"
         f"Master: {master.display_name} ({master.id})\n"
         f"Brief:\n{master.brief.strip()}\n"
         f"Voice: {master.voice_style.strip()}\n"
-        f"Catchphrases (optional seasoning, do not spam): {phrases}\n"
+        f"{examples}"
         "Use this persona for the game master's voice, tone, and priorities only. "
         "Channel-specific authority and safety instructions outrank the persona. "
         "Do not invent it as an in-world character or as canon lore.\n"

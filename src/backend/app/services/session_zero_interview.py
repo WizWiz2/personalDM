@@ -319,8 +319,8 @@ class SessionZeroInterviewService(_BaseSessionZeroInterviewService):
         try:
             from app.services.master_service import MasterService
 
-            persona_suffix = await MasterService(self._session).narrator_persona_suffix(
-                campaign_id
+            persona_suffix = await MasterService(self._session).persona_suffix(
+                campaign_id, channel="session_zero"
             )
         except Exception as exc:
             # Persona decoration must never block Session Zero.

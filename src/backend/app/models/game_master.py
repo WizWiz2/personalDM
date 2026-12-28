@@ -87,6 +87,19 @@ class MasterRhythmState(BaseModel):
     turns_since_quiet: int = 0
 
 
+VoiceChannel = Literal["narrative", "session_zero", "meta"]
+
+
+class MasterVoice(BaseModel):
+    """Rendering context only. A direct address belongs to a conversation with the GM."""
+
+    id: str
+    display_name: str
+    brief: str
+    voice_style: str
+    catchphrases: tuple[str, ...]
+
+
 class GameMasterPersona(BaseModel):
     """Shared persona fields for presets and custom masters."""
 
@@ -103,6 +116,12 @@ class GameMasterPersona(BaseModel):
     gender: Literal["male", "female", "neutral"] = "neutral"
     is_preset: bool = True
     base_preset_id: str | None = None
+
+    def voice_for(self, channel: VoiceChannel) -> MasterVoice:
+        return MasterVoice(
+            id=self.id, display_name=self.display_name, brief=self.brief, voice_style=self.voice_style,
+            catchphrases=tuple(self.catchphrases) if channel in ("session_zero", "meta") else (),
+        )
 
     @field_validator("catchphrases")
     @classmethod

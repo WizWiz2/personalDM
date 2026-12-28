@@ -179,8 +179,8 @@ class MetaCommandRunner:
         try:
             from app.services.master_service import MasterService
 
-            persona_suffix = await MasterService(self._session).narrator_persona_suffix(
-                campaign_id
+            persona_suffix = await MasterService(self._session).persona_suffix(
+                campaign_id, channel="meta"
             )
         except Exception:
             # Persona decoration must never block the read-only meta channel.
