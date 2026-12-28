@@ -123,6 +123,18 @@ class WorldInitiativeLedger:
                 self.move_before = before
             # Offscreen NPC events happen at that NPC's actual location.
             location_id = UUID(actor.current_location_id)
+        if move.kind == "deadline" and move.due_event and move.deadline_id:
+            # The immutable occurrence survives undo as a reverted audit record. The one-shot
+            # deadline receipt below is retractable. Both belong to the same assistant pair.
+            await WorldReducer(self._session).append_and_reduce(
+                authority.campaign_id, CanonicalEventCreate(
+                    event_key=f"scheduled_event:{assistant_turn_id}:{move.deadline_id}",
+                    event_type="scheduled_world_event", source_kind="scheduled_world_event",
+                    source_turn_id=assistant_turn_id, world_time=authority.scene_time,
+                    description=move.due_event.outcome,
+                    payload={"deadline_id": str(move.deadline_id), "trigger": move.due_event.model_dump()},
+                ),
+            )
         created = await EventRepository(self._session).create(
             authority.campaign_id,
             EventCreate(

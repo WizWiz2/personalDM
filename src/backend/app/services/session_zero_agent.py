@@ -104,9 +104,10 @@ class SessionZeroAgent:
 - Не стирай и не переписывай подтверждённые данные без явной поправки игрока.
 - У мира могут быть объективные сроки. Если участники согласовали конкретный
   дедлайн, запиши world.scheduled_deadlines: точное условие/источник (source),
-  фазу суток (due_phase) и последствия неисполнения (consequence). Покажи это
-  в итоговой сводке до подтверждения. Не добавляй срок без установленной фазы
-  и не выдумывай уже наступившее наказание.
+  последствия (consequence) и ровно одно условие. Для фазы суток заполни due_phase.
+  Для события заполни due_event с видом kind (arrival, departure, route_change, other)
+  и коротким сообщением о наступлении события (outcome). Не подменяй событие
+  временем суток. Покажи договорённость в сводке до подтверждения.
 - Если время начала явно оговорено, запиши world.starting_day_part:
   dawn (рассвет), morning (утро), day (день), evening (вечер), night (ночь).
   Если точного времени нет — оставь null, не выводи фазу из дедлайна
@@ -657,7 +658,9 @@ class SessionZeroInterviewService:
                 f"Старт: {world.starting_location_name or '—'} — "
                 f"{world.starting_situation or '—'}",
                 "Сроки: " + ("; ".join(
-                    f"{deadline.source} — {deadline.due_phase}: {deadline.consequence}"
+                    f"{deadline.source} — "
+                    f"{deadline.due_event.outcome if deadline.due_event else deadline.due_phase}"
+                    f" → {deadline.consequence}"
                     for deadline in world.scheduled_deadlines
                 ) or "не установлены"),
                 f"Кто уже в стартовой сцене: {'; '.join(starter_people) or 'никого кроме героя'}",

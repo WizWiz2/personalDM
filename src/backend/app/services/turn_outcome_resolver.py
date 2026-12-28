@@ -257,6 +257,9 @@ Mark fulfilled conditions resolved, displaced assumptions superseded, uncertaint
 revoke completed transfers or demand an already heard introduction. The quoted old goal is not
 proof it is still unfulfilled. If you cannot cite an anchor, use uncertain with null evidence.
 A world_move may select only a thread reviewed active with evidence.
+Choose occurrence for a due_event thread ONLY when the world actually reaches that milestone
+this turn. A proposed trip, a prediction, the hero changing rooms or a clock phase alone does
+not establish it. The engine supplies the event and consequence. Never repeat them in other fields.
 OPENED THREADS: when this outcome leaves a new unfinished agenda in the world (a promise someone
 made, an errand, a threat that now hangs, a question someone will pursue), type at most one in
 opened_threads: a one-sentence summary and the cast IDs it concerns. It is a directorial note for
@@ -952,13 +955,23 @@ def _outcome_wire_model(
     )
     # Variety: the world does not repeat its last kind while the master allows another.
     kinds = tuple(kind for kind in kinds if kind != last_world_kind) or kinds
-    world_move_type = type(None)
-    if world_threads and kinds:
+    # Clock triggers belong to the executor. A world event has no free-text outcome to invent.
+    ordinary = tuple(k for k in (world_threads or {}) if not (thread_sources or {}).get(k, {}).get("deadline_id"))
+    events = tuple(k for k, item in (thread_sources or {}).items() if item.get("due_event"))
+    move_options = []
+    if events and "deadline" in world_kinds:
+        class ConfirmWorldEvent(BaseModel):
+            model_config = ConfigDict(extra="forbid")
+            kind: Literal["occurrence"]
+            thread_id: Literal[events]
+
+        move_options.append(ConfirmWorldEvent)
+    if ordinary and kinds:
         class ThreadWorldMove(BaseModel):
             """An independent development of one verified thread; source and actor come from it."""
 
             model_config = ConfigDict(extra="ignore")
-            thread_id: Literal[tuple(world_threads)]
+            thread_id: Literal[ordinary]
             kind: Literal[kinds]
             outcome: str = Field(min_length=12, max_length=1000)
             destination_location_id: UUID | None = None
@@ -975,10 +988,10 @@ def _outcome_wire_model(
                         raise ValueError("Arrival requires the thread's actor or a typed newcomer")
                 return self
 
-        world_move_type = (
-            ThreadWorldMove if world_required
-            else Annotated[ThreadWorldMove | None, WrapValidator(ignore_unbound_selection)]
-        )
+        move_options.append(ThreadWorldMove)
+    world_move_type = reduce(or_, move_options) if move_options else type(None)
+    if move_options and not world_required:
+        world_move_type = Annotated[world_move_type | None, WrapValidator(ignore_unbound_selection)]
 
     # A new place lies inside a known one: the binder's own new_in:<ID> choice (REPORT14: no places).
     place_model = create_model("BoundPlaceIntroductionDraft", __base__=PlaceIntroductionDraft, place=(
@@ -1816,7 +1829,13 @@ class TurnOutcomeResolver:
                 )
             draft = response_model.model_validate(data)
             newcomer = None
-            if draft.world_move is not None:
+            if draft.world_move is not None and draft.world_move.kind == "occurrence":
+                ref = threads[draft.world_move.thread_id]["deadline_id"]
+                due = next((d for d in momentum["scheduled_deadlines"] if d["deadline_id"] == ref), None)
+                draft = draft.model_copy(update={
+                    "world_move": PlannedWorldMove.model_validate(due) if due else None,
+                })
+            elif draft.world_move is not None:
                 # The machine owns the thread's source and actor; the model chose only its ID.
                 thread = threads[draft.world_move.thread_id]
                 if draft.world_move.kind == "arrival" and not thread.get("actor_id"):
@@ -1871,7 +1890,7 @@ class TurnOutcomeResolver:
                     thread_id=threads[key].get("te2_thread_id"), status=review["status"], evidence=_review_evidence_text(review["evidence"], draft, review_sources)[:1000],
                 ) for key, review in draft.thread_reviews.model_dump().items()
                   if review["status"] in {"resolved", "superseded"}
-                  and not threads[key].get("due_phase")]
+                  and not threads[key].get("deadline_id") and not threads[key].get("due_phase")]
             decision.established_facts = _bound_fact_claims(
                 draft.established_facts, fact_slots or {}, {**(known_places or {}), **(known_cast or {})})
             decision = self._normalize_temporary_identities(decision)

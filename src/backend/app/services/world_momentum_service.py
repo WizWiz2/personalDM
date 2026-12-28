@@ -56,10 +56,16 @@ class WorldMomentumService:
                 deadline = SessionZeroDeadline.model_validate(raw)
             except (ValueError, TypeError):
                 continue
-            if key in fired or any(text.startswith(deadline.source + "\n") for text in legacy):
+            if key in fired or (deadline.due_phase and any(
+                text.startswith(deadline.source + "\n") for text in legacy
+            )):
                 continue
+            outcome = deadline.consequence
+            if deadline.due_event:
+                outcome = f"{deadline.due_event.outcome} {outcome}"
             result.append({"kind": "deadline", "deadline_id": key, "source": deadline.source,
-                           "outcome": deadline.consequence, "due_phase": deadline.due_phase})
+                           "outcome": outcome, "due_phase": deadline.due_phase,
+                           **({"due_event": deadline.due_event.model_dump()} if deadline.due_event else {})})
         return result
 
     async def grounded_closures(
@@ -136,6 +142,7 @@ class WorldMomentumService:
                 "actor_location_id": None,
                 "offscreen": False,
                 "due_phase": deadline["due_phase"],
+                **({"due_event": deadline["due_event"]} if deadline.get("due_event") else {}),
             })
 
         # TE2 threads: identity is the id, and their status already says they are open. A thread
@@ -317,7 +324,7 @@ class WorldMomentumService:
         phase = SceneStateService.normalize_day_part(
             runtime.world_time_label if runtime else None
         )
-        due = next((item for item in schedule if item["due_phase"] == phase), None)
+        due = next((item for item in schedule if phase and item["due_phase"] == phase), None)
         return {
             "sources": threads,
             "pressure_due": quiet_turns >= patience,

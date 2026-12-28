@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from app.models.addressed_response import AddressedResponse
 from app.models.game_master import WorldMoveKind
 from app.models.item_state import ItemStateSnapshot
+from app.models.session_zero_interview import ScheduledWorldEvent
 from app.models.session_zero import NARRATIVE_PERSON, NarrativePerson
 
 
@@ -89,13 +90,14 @@ class PlannedWorldMove(BaseModel):
 
     kind: WorldMoveKind  # arrival: the thread is fulfilled by a typed npc_introduction
     source: str = Field(min_length=8, max_length=1000)
-    outcome: str = Field(min_length=12, max_length=1000)
+    outcome: str = Field(min_length=12, max_length=1301)
     # NPC autonomous action must be grounded in one persisted CharacterGoal.
     actor_id: UUID | None = None
     origin_location_id: UUID | None = None  # verified by authority, checked again at publication
     destination_location_id: UUID | None = None  # NPC movement: exactly one known graph hop
     thread_id: UUID | None = None  # durable TE2 ID, never the request-local selector
     deadline_id: UUID | None = None
+    due_event: ScheduledWorldEvent | None = None
     # Explicit clock phase for a scheduled deadline. Non-deadline beats leave it null.
     due_phase: Literal["dawn", "morning", "day", "evening", "night"] | None = None
 
@@ -294,6 +296,8 @@ class TurnAuthority(BaseModel):
         sequence = self.action_sequence or {}
         steps = sequence.get("steps")
         if not isinstance(steps, list) or not steps:
+            if self.world_move and self.world_move.due_event and self.world_move.outcome not in self.observable_consequences:
+                self.observable_consequences.append(self.world_move.outcome)
             return self
 
         # A custody failure can skip only dependent receipts. Use the same

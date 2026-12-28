@@ -129,6 +129,7 @@ class TurnAuthorityService:
                     and candidate.kind == "deadline" and not candidate.actor_id
                     and candidate.source == d["source"] and candidate.outcome == d["outcome"]
                     and candidate.due_phase == d["due_phase"]
+                    and (candidate.due_event.model_dump() if candidate.due_event else None) == d.get("due_event")
                 ]
             else:
                 matches = [
@@ -165,8 +166,9 @@ class TurnAuthorityService:
                     target_state is not None
                     and (meeting is not None or candidate.destination_location_id != target_state.location_id)
                 )
+            event_due = candidate.deadline_id is not None and candidate.due_event is not None
             clock_ok = (
-                candidate.kind != "deadline" or (
+                candidate.kind != "deadline" or event_due or (
                     candidate.due_phase is not None
                     and target_state is not None
                     and SceneStateService.normalize_day_part(
@@ -183,7 +185,7 @@ class TurnAuthorityService:
             )
             if (
                 matches and actor_ok and route_ok and clock_ok and not previously_fired
-                and candidate.outcome in plan.observable_consequences
+                and (event_due or candidate.outcome in plan.observable_consequences)
                 and plan.resolution not in {"failure", "uncertain"}
                 and not plan.narration_policy.pending_player_choice
             ):

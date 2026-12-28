@@ -31,14 +31,29 @@ class SessionZeroStarterNPC(BaseModel):
         return self
 
 
+class ScheduledWorldEvent(BaseModel):
+    """A public milestone, distinct from a character's movement between scenes."""
+
+    model_config = ConfigDict(extra="forbid")
+    kind: Literal["arrival", "departure", "route_change", "other"]
+    outcome: str = Field(min_length=4, max_length=300)
+
+
 class SessionZeroDeadline(BaseModel):
     """Publicly agreed story deadline with an explicit consequence."""
 
     model_config = ConfigDict(extra="forbid")
 
     source: str = Field(min_length=8, max_length=1000)
-    due_phase: Literal["dawn", "morning", "day", "evening", "night"]
+    due_phase: Literal["dawn", "morning", "day", "evening", "night"] | None = None
+    due_event: ScheduledWorldEvent | None = None
     consequence: str = Field(min_length=12, max_length=1000)
+
+    @model_validator(mode="after")
+    def one_condition(self):
+        if (self.due_phase is None) == (self.due_event is None):
+            raise ValueError("Specify either a day phase or a world event")
+        return self
 
 
 class SessionZeroStarterItem(BaseModel):
