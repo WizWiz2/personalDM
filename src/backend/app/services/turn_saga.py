@@ -653,30 +653,10 @@ class TurnSaga:
             if authority.world_move or authority.world_thread_closures or authority.opened_threads:
                 from app.services.world_initiative_ledger import WorldInitiativeLedger
 
-                # This is the compensating receipt for an autonomous *physical*
-                # NPC move. An event deletion alone cannot undo a change to
-                # characters.current_location_id (QA-209 regression).
-                if (
-                    authority.world_move is not None and authority.world_move.kind == "npc_move"
-                    and authority.world_move.actor_id
-                ):
-                    from app.db.tables import Character
-
-                    moved = await self._session.get(
-                        Character, str(authority.world_move.actor_id),
-                    )
-                    if moved is None or not moved.current_location_id:
-                        raise RuntimeError("Autonomous mover has no canonical origin")
-                    context_metadata["world_move_before"] = {
-                        "actor_id": str(authority.world_move.actor_id),
-                        "origin_location_id": moved.current_location_id,
-                        "destination_location_id": str(
-                            authority.world_move.destination_location_id
-                        ),
-                    }
-                await WorldInitiativeLedger(self._session).record(
-                    authority, saved_assistant.id,
-                )
+                ledger = WorldInitiativeLedger(self._session)
+                await ledger.record(authority, saved_assistant.id)
+                if ledger.move_before:
+                    context_metadata["world_move_before"] = ledger.move_before
                 if authority.world_move:
                     context_metadata["approved_world_move"] = authority.world_move.model_dump(mode="json")
 

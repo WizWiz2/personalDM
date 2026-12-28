@@ -92,6 +92,7 @@ class PlannedWorldMove(BaseModel):
     outcome: str = Field(min_length=12, max_length=1000)
     # NPC autonomous action must be grounded in one persisted CharacterGoal.
     actor_id: UUID | None = None
+    origin_location_id: UUID | None = None  # verified by authority, checked again at publication
     destination_location_id: UUID | None = None  # NPC movement: exactly one known graph hop
     thread_id: UUID | None = None  # durable TE2 ID, never the request-local selector
     deadline_id: UUID | None = None

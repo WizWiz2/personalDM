@@ -170,3 +170,66 @@ async def test_resolved_requires_both_in_the_agreed_scene_but_cancellation_does_
         await session.commit()
     async with file_db() as session:
         assert (await session.get(WorldThread, tid)).status == "open"
+
+
+@pytest.mark.asyncio
+async def test_meeting_cannot_summon_npc_to_wrong_place_or_through_restricted_exit(db_session):
+    from app.models.scene_state import LocationExitCreate
+    from app.services.scene_state_service import SceneStateService
+    cid, scene, npc, hall, pier, tid = await _agree(db_session)
+    plan = await _plan(db_session, cid, scene, npc, pier, tid, world_move={
+        "kind": "arrival", "outcome": "Йонас появляется в дверях."
+    })
+    assert plan.world_move.actor_id == npc
+    assert (await _authority(db_session, cid, scene, plan)).world_move is None
+    scene = await _visit(db_session, cid, pier)
+    allowed = await _authority(db_session, cid, scene, plan)
+    assert allowed.world_move.kind == "npc_move"
+    assert allowed.world_move.destination_location_id == pier
+    assert not allowed.allowed_existing_npc_arrivals
+    await SceneStateService(db_session).create_exit(cid, hall, LocationExitCreate(
+        to_location_id=pier, label="Пристань", access_rule="Только по пропуску"))
+    blocked = await _authority(db_session, cid, scene, plan)
+    assert blocked.world_move is None
+    assert plan.world_move.outcome not in blocked.observable_consequences
+    assert not blocked.allowed_existing_npc_arrivals
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("player_first", [False, True])
+async def test_meeting_move_commits_with_publication_and_undo_restores_cast(file_db, monkeypatch, player_first):
+    from app.db.repositories.scene_repo import SceneRepository
+    from app.db.tables import Character, Event
+    from app.services.authority_narration_pipeline import AuthorityNarrationPipeline, AuthorityNarrationResult
+    from app.services.scene_state_service import SceneStateService
+    from app.services.turn_saga import TurnSaga
+    from app.services.turn_undo_service import TurnUndoService
+    from tests.test_turn_saga_world_move import _play
+    async with file_db() as session:
+        cid, scene, npc, hall, pier, tid = await _agree(session)
+        if player_first:
+            scene = await _visit(session, cid, pier)
+    outcome = "Йонас приходит на пристань." if player_first else "Йонас уходит на пристань."
+
+    async def plan(self, **kwargs):
+        move = {"kind": "arrival"} if player_first else {"kind": "npc_move", "destination_location_id": str(pier)}
+        return await _plan(self._session, cid, scene, npc, pier, tid, world_move={**move, "outcome": outcome}), {}
+
+    async def generate(self, **kw):
+        return AuthorityNarrationResult(text=outcome, telemetry={})
+
+    monkeypatch.setattr(TurnSaga, "_plan", plan)
+    monkeypatch.setattr(AuthorityNarrationPipeline, "generate", generate)
+    assert outcome in await _play(file_db, cid, scene)
+    async with file_db() as session:
+        assert (await session.get(Character, str(npc))).current_location_id == str(pier)
+        assert (await session.get(WorldThread, tid)).status == "open"
+        assert (npc in (await SceneStateService(session).get(cid, scene)).participant_ids) == player_first
+        assert await session.scalar(select(Event.location_id).where(
+            Event.event_type == "world_initiative:npc_move")) == str(pier)
+        assert await TurnUndoService(session).undo_last_pair(cid)
+        await session.commit()
+    async with file_db() as session:
+        assert (await session.get(Character, str(npc))).current_location_id == str(hall)
+        assert (npc in await SceneRepository(session).get_participants(scene)) != player_first
+        assert not await session.scalar(select(Event.id).where(Event.event_type == "world_initiative:npc_move"))

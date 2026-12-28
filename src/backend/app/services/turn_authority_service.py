@@ -136,9 +136,19 @@ class TurnAuthorityService:
                     if not source.get("deadline_id")
                     and (source.get("te2_thread_id") == str(candidate.thread_id)
                          if candidate.thread_id else
-                         source["source"].casefold().strip() == candidate.source.casefold().strip())
+                         not source.get("meeting_location_id")
+                         and source["source"].casefold().strip() == candidate.source.casefold().strip())
                     and str(source["actor_id"] or "") == str(candidate.actor_id or "")
                 ]
+            meeting = matches[0].get("meeting_location_id") if matches else None
+            if meeting and candidate.kind in {"arrival", "npc_move"}:
+                # An arrival at the agreed place uses the same typed movement and undo as a departure.
+                destination = (target_state.location_id if target_state else None) if (
+                    candidate.kind == "arrival") else candidate.destination_location_id
+                candidate = candidate.model_copy(update={
+                    "kind": "npc_move", "origin_location_id": UUID(matches[0]["actor_location_id"]),
+                    "destination_location_id": destination,
+                })
             # Only an NPC kind acts through the thread's actor; other kinds move nobody.
             actor_ok = (
                 candidate.actor_id is not None
@@ -153,7 +163,7 @@ class TurnAuthorityService:
                     for edge in match.get("available_destinations", [])
                 ) and (
                     target_state is not None
-                    and candidate.destination_location_id != target_state.location_id
+                    and (meeting is not None or candidate.destination_location_id != target_state.location_id)
                 )
             clock_ok = (
                 candidate.kind != "deadline" or (
@@ -244,6 +254,9 @@ class TurnAuthorityService:
                     entity_id=world_move.actor_id, canonical_name=arriving.canonical_name,
                     reason=world_move.source[:500]))
                 present_names.append(arriving.canonical_name)
+        if (world_move and world_move.kind == "npc_move" and target_state
+                and world_move.destination_location_id == target_state.location_id):
+            present_names.append(matches[0]["actor_name"])
         present_keys = {identity_key(value) for value in present_names}
         # A typed trip leaves people at its source: they share the steps before departure.
         left_behind = [

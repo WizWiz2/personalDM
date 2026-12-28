@@ -290,6 +290,8 @@ class TurnUndoService:
                 UUID(move_before["origin_location_id"]),
                 expected_origin=UUID(move_before["destination_location_id"]),
             )
+            if joined := move_before.get("joined_scene_id"):
+                await self._scenes.remove_participant(UUID(joined), UUID(move_before["actor_id"]))
         # Curator-created working-memory rows from the undone turn must not remain active.
         # Existing theses changed by a curator are not reconstructed here; unlike durable canon,
         # they are short-lived scene working memory and will be reconciled on the next active turn.

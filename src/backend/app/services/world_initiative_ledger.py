@@ -1,7 +1,6 @@
 """Record accepted world initiative as durable canon with assistant-turn provenance.
 
-This ledger intentionally does not perform movement, custody, introduction,
-damage or other physical changes; those need separate typed executors.
+Typed movement is delegated to PresenceService with an undo receipt.
 """
 from __future__ import annotations
 
@@ -29,6 +28,7 @@ from app.models.turn_authority import TurnAuthority
 class WorldInitiativeLedger:
     def __init__(self, session: AsyncSession):
         self._session = session
+        self.move_before: dict[str, str] | None = None
 
     async def _record_thread_changes(self, authority: TurnAuthority, assistant_turn_id: UUID) -> None:
         """TE2 thread lifecycle events of this pair; undo reverts them with the pair and rebuilds."""
@@ -58,6 +58,7 @@ class WorldInitiativeLedger:
             ))
 
     async def record(self, authority: TurnAuthority, assistant_turn_id: UUID) -> UUID | None:
+        self.move_before = None
         await self._record_thread_changes(authority, assistant_turn_id)
         # Resolve agendas even on a quiet turn with no independent move. Their sources are
         # engine-bound, and events preserve turn provenance for ordinary undo/replay.
@@ -105,12 +106,21 @@ class WorldInitiativeLedger:
             if move.kind == "npc_move":
                 if not move.destination_location_id:
                     raise ValueError("Typed autonomous NPC move has no destination")
-                await PresenceService(self._session).move_to_location(
+                before = {"actor_id": str(move.actor_id), "origin_location_id": actor.current_location_id,
+                          "destination_location_id": str(move.destination_location_id)}
+                presence = PresenceService(self._session)
+                await presence.move_to_location(
                     authority.campaign_id,
                     move.actor_id,
                     move.destination_location_id,
-                    expected_origin=UUID(actor.current_location_id),
+                    expected_origin=move.origin_location_id or UUID(actor.current_location_id),
                 )
+                if location_id == move.destination_location_id and authority.target_scene_id:
+                    scene_id = authority.target_scene_id
+                    if move.actor_id not in await SceneRepository(self._session).get_participants(scene_id):
+                        await presence.add_participant(scene_id, move.actor_id)
+                        before["joined_scene_id"] = str(scene_id)
+                self.move_before = before
             # Offscreen NPC events happen at that NPC's actual location.
             location_id = UUID(actor.current_location_id)
         created = await EventRepository(self._session).create(

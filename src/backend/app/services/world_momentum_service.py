@@ -18,7 +18,7 @@ from app.models.session_zero_interview import SessionZeroDeadline
 from app.services.scene_state_service import SceneStateService
 from app.db.scene_location_table import SceneLocationLink
 from app.models.turn_authority import WorldThreadClosure
-from app.db.scene_state_table import SceneRuntimeState
+from app.db.scene_state_table import LocationExit, SceneRuntimeState
 from app.db.truth_engine_table import TruthEventRecord, WorldThread
 from app.services.legacy_thesis_migration import LEGACY_THREAD_KEY_PREFIX, MIGRATION_KEY as LEGACY_THESIS_MIGRATION_KEY
 from app.models.truth_engine import CLOSED_THREAD_STATUSES
@@ -148,8 +148,8 @@ class WorldMomentumService:
         )
         current_scene = await SceneRepository(self._session).get_by_id(scene_id)
         current_place_id = str(current_scene.location_id) if current_scene and current_scene.location_id else None
-        for thread, actor_name, origin in (await self._session.execute(
-            select(WorldThread, Entity.canonical_name, Character.current_location_id)
+        for thread, actor_name, origin, actor_status in (await self._session.execute(
+            select(WorldThread, Entity.canonical_name, Character.current_location_id, Entity.status)
             .outerjoin(Entity, Entity.id == WorldThread.meeting_actor_id)
             .outerjoin(Character, Character.entity_id == Entity.id)
             .where(
@@ -164,6 +164,9 @@ class WorldMomentumService:
                 ),
             ).order_by(WorldThread.meeting_actor_id.is_(None), WorldThread.id)
         )).all():
+            if thread.meeting_actor_id and (actor_status != "active" or not origin
+                                            or thread.meeting_actor_id == campaign.player_character_id):
+                continue
             items.append({
                 "source": thread.summary,
                 "actor_id": thread.meeting_actor_id,
@@ -256,20 +259,27 @@ class WorldMomentumService:
             item.get("te2_thread_id") or item.get("deadline_id") or (item["source"].casefold(), item["actor_id"]): item
             for item in items if item["source"].strip()
         }.values())[:self.MAX_THREAD_SOURCES]
-        routes: dict[str, list[dict]] = {}
+        # Read all exits in one query even when every candidate has a different origin.
+        routes = {item["actor_location_id"]: [] for item in sources if item["actor_location_id"]}
+        if routes:
+            rows = await self._session.execute(
+                select(LocationExit.from_location_id, LocationExit.to_location_id, Entity.canonical_name)
+                .join(Entity, Entity.id == LocationExit.to_location_id)
+                .where(LocationExit.campaign_id == str(campaign_id), LocationExit.from_location_id.in_(list(routes)),
+                       LocationExit.active.is_(True), LocationExit.discovered.is_(True),
+                       or_(LocationExit.access_rule.is_(None), LocationExit.access_rule == ""),
+                       Entity.status == "active", Entity.campaign_id == str(campaign_id))
+                .order_by(LocationExit.label, Entity.canonical_name)
+            )
+            for origin, destination, name in rows:
+                routes[origin].append({"destination_location_id": destination, "name": name})
         for item in sources:
-            origin = item["actor_location_id"]
-            if origin:
-                if origin not in routes:
-                    exits = await SceneStateService(self._session).list_exits(
-                        campaign_id, UUID(origin),
-                    )
-                    routes[origin] = [
-                        {"destination_location_id": str(edge.to_location_id),
-                         "name": edge.to_location_name}
-                        for edge in exits if edge.active and edge.discovered
-                    ]
-                item["available_destinations"] = routes[origin]
+            if origin := item["actor_location_id"]:
+                meeting = item.get("meeting_location_id")
+                item["available_destinations"] = [
+                    edge for edge in routes[origin]
+                    if not meeting or edge["destination_location_id"] == meeting
+                ]
         return sources
 
     async def snapshot(

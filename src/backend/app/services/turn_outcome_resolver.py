@@ -285,7 +285,7 @@ world_initiative_due=true asks for a development while at least one thread remai
 Kinds: pressure (a thread tightens), information (news reaches the hero through existing
 communication), deadline (due_phase equals the clock phase; one-shot), npc_action (the
 thread's actor acts at their own place, or here if present), npc_move (the thread's actor
-takes ONE listed available_destinations edge, never into the hero's place), arrival (a
+takes ONE listed available_destinations edge, including to the hero at meeting_location_id), arrival (a
 person arrives here: the thread's actor when it has one, such as someone sent for; otherwise
 the newcomer typed in world_move.newcomer). When an NPC here agrees to send for a person who is
 not in the cast, type that person in that action's sends_for (required for accepted fetch_person).
