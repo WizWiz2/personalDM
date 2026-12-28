@@ -233,3 +233,49 @@ async def test_meeting_move_commits_with_publication_and_undo_restores_cast(file
         assert (await session.get(Character, str(npc))).current_location_id == str(hall)
         assert (npc in await SceneRepository(session).get_participants(scene)) != player_first
         assert not await session.scalar(select(Event.id).where(Event.event_type == "world_initiative:npc_move"))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answer", ["accepted", "refused", "conditional", "deferred"])
+async def test_only_accepted_request_can_open_its_meeting(db_session, answer):
+    cid, scene, npc, hall, pier = await _world(db_session)
+    request = "Йонас, подождёшь меня на пристани?"
+    contract = PlayerIntentContract(
+        summary=request, addressed_response_requested=True, addressed_character_name="Йонас",
+        addressed_character_id=npc, npc_request_addressee_id=npc,
+    )
+    router = Router(request_outcome={"decision": answer}, opened_threads=[{
+        "summary": SUMMARY, "meeting": {"actor_id": str(npc), "location_id": str(pier)}
+    }])
+    decision = await TurnOutcomeResolver(router).resolve(
+        SimpleNamespace(), [ChatMessage(role="system", content=f"Physically present characters: Йонас [id={npc}]")],
+        request, contract, request_speaker_id=npc, known_cast={str(npc): "Йонас"},
+        known_places={str(pier): "Пристань"},
+    )
+    assert decision.addressed_response.request_outcome.decision == answer
+    assert bool(decision.opened_threads) == (answer == "accepted")
+    await _publish(db_session, cid, scene, request, opened_threads=decision.opened_threads)
+    row = await db_session.scalar(select(WorldThread).where(WorldThread.campaign_id == str(cid)))
+    assert (row.meeting_actor_id if row else None) == (str(npc) if answer == "accepted" else None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answer", ["accepted", "refused"])
+@pytest.mark.parametrize("requires", [[0], []])
+async def test_meeting_uses_service_reply_even_without_a_dialogue_beat(answer, requires):
+    npc, pier = uuid4(), uuid4()
+    request = "Предлагаю Йонасу встретиться на пристани."
+    contract = PlayerIntentContract(summary=request, actions=[{
+        "action_type": "service", "intent": request, "requested_actor_id": npc,
+    }])
+    router = Router(action_outcomes=[{
+        "action_index": 0, "resolution": "auto_success", "npc_response": answer,
+        "observable_outcome": "Йонас даёт ответ.",
+    }], opened_threads=[{"summary": SUMMARY, "requires": requires,
+                         "meeting": {"actor_id": str(npc), "location_id": str(pier)}}])
+    decision = await TurnOutcomeResolver(router).resolve(
+        SimpleNamespace(), [ChatMessage(role="system", content=f"Physically present characters: Йонас [id={npc}]")],
+        request, contract, known_cast={str(npc): "Йонас"}, known_places={str(pier): "Пристань"},
+    )
+    assert decision.action_outcomes[0].npc_response == answer
+    assert bool(decision.opened_threads) == (answer == "accepted")

@@ -47,6 +47,7 @@ from app.models.turn_authority import (
     FactSlotDefinition,
     LocalNpcRef,
     MeetingCommitment,
+    OpenedThread,
     RelationshipChange,
     PlannedItemIntroduction,
     PlannedWorldMove,
@@ -1303,6 +1304,26 @@ def _bounded_strings(values: list[str], limit: int) -> list[str]:
     return result
 
 
+def _meeting_supported(thread: OpenedThread, contract: PlayerIntentContract, decision: TurnOutcomeDecision) -> bool:
+    """A volunteered promise may stand alone. A requested one needs the NPC's agreement."""
+    if not thread.meeting:
+        return True
+    actor = thread.meeting.actor_id
+    response = decision.addressed_response
+    reply = response.request_outcome if response and response.speaker_id == actor else None
+    if reply and (reply.decision != "accepted" or reply.unchanged):
+        return False
+    requests = [
+        outcome for outcome in decision.action_outcomes
+        if contract.actions[outcome.action_index].requested_actor_id == actor
+    ]
+    if requests:
+        # A missing link must not bypass a refusal. Disambiguate multiple requests by action ID.
+        linked = [o for o in requests if o.action_index in (thread.requires or ())]
+        return all(o.npc_response == "accepted" and o.resolution == "auto_success" for o in (linked or requests))
+    return contract.npc_request_addressee_id != actor or reply is not None
+
+
 def normalize_outcome_draft(
     draft: TurnOutcomeDecisionDraft,
     contract: PlayerIntentContract,
@@ -1839,6 +1860,9 @@ class TurnOutcomeResolver:
                             request.decision != "unchanged" or previous.get("standalone", False)
                         ),
                     )
+            decision.opened_threads = [
+                thread for thread in decision.opened_threads if _meeting_supported(thread, contract, decision)
+            ]
             if draft.thread_reviews is not None:
                 review_sources = _evidence_sources(authoritative_context + "\n" + player_input)
                 decision.world_thread_closures = [WorldThreadClosure(
