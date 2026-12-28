@@ -56,6 +56,7 @@ class PlayableBootstrapService:
         starting_location_id: UUID,
         starting_situation: str,
         tone: str | None = None,
+        starter_npc_ids: list[UUID] | None = None,
     ) -> PlayableBootstrapResult:
         situation = self._clean(starting_situation)
         if not situation:
@@ -86,7 +87,17 @@ class PlayableBootstrapService:
         created_exit_location_id = None
 
         contract_confirmed, starter_npcs = await self._structured_starter_presence(campaign_id)
-        if contract_confirmed:
+        if starter_npc_ids is not None:
+            if contract_confirmed:
+                raise ValueError("The interview already confirmed the starting cast")
+            if player_character_id in starter_npc_ids or len(set(starter_npc_ids)) != len(starter_npc_ids):
+                raise ValueError("Starting NPCs must be distinct from each other and the player")
+            for npc_id in starter_npc_ids:
+                npc = await self._entities.get_by_id(npc_id)
+                if not npc or npc.campaign_id != campaign_id or npc.status != "active":
+                    raise ValueError("Starting NPC must be active in this campaign")
+                await self._scenes.add_participant(scene_id, npc_id, allow_movement=False)
+        elif contract_confirmed:
             claimed_starter_ids: set[UUID] = set()
             for spec in starter_npcs:
                 character, created = await self._ensure_structured_contact(

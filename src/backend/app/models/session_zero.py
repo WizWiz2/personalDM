@@ -69,6 +69,10 @@ class SessionZeroRead(BaseModel):
 
 
 class SessionZeroCompleteRequest(BaseModel):
+    starter_npc_ids: list[UUID] | None = Field(
+        default=None, max_length=6,
+        description="Direct setup only. Existing campaign NPCs present at the opening, excluding the hero.",
+    )
     player_character_id: UUID | None = None
     starting_scene_title: str | None = None
 

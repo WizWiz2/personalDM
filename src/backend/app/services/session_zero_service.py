@@ -271,6 +271,7 @@ class SessionZeroService:
             player_character_id=character_id,
             starting_location_id=location_id,
             starting_situation=row.starting_situation or thesis_text,
+            starter_npc_ids=request.starter_npc_ids,
             tone=row.tone,
         )
 
