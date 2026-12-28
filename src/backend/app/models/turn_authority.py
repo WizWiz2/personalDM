@@ -420,7 +420,13 @@ class TurnAuthority(BaseModel):
         """What the player may know before the prose: executed results and observable consequences."""
         lines = [step["outcome"] for step in self.executed_steps() if step["outcome"]]
         lines += [line for line in self.observable_consequences if line]
-        return list(dict.fromkeys(" ".join(line.split()) for line in lines))[:6]
+        preview = list(dict.fromkeys(" ".join(line.split()) for line in lines))[:6]
+        # The six-line preview budget cannot hide a committed deadline behind a long action.
+        for move in self.deadline_moves():
+            outcome = " ".join(move.outcome.split())
+            if outcome not in preview:
+                preview.append(outcome)
+        return preview
 
     def executed_steps(self) -> list[dict]:
         """Public view of what the executor did: the only step results prose must not overwrite."""

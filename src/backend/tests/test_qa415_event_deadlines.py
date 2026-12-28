@@ -152,7 +152,7 @@ async def test_published_event_and_deadline_retract_together_and_can_recur(file_
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("phases", [["morning"], ["dawn", "morning"]])
+@pytest.mark.parametrize("phases", [["morning"], ["dawn", "morning"], ["morning", "night"]])
 async def test_crossed_and_simultaneous_phase_deadlines_publish_in_order_and_undo(file_db, monkeypatch, phases):
     from app.models.player_intent import ActionOutcomeDecision
     from app.services.authority_narration_pipeline import AuthorityNarrationPipeline, AuthorityNarrationResult
@@ -194,7 +194,7 @@ async def test_crossed_and_simultaneous_phase_deadlines_publish_in_order_and_und
         from app.models.turn_authority import TurnAuthority
         turn = await session.scalar(select(Turn).where(Turn.role == "assistant"))
         authority = TurnAuthority.model_validate(json.loads(turn.context_snapshot)["turn_authority"])
-        assert authority.scene_time == "morning"
+        assert authority.scene_time == phases[-1]
         assert authority.outcome_preview()[-3:] == [effects[1], effects[2], effects[0]]
         text = NarrationPublicationGuard.include_critical_world_outcome(authority, "Утро.")
         assert all(text.count(effect) == 1 for effect in effects)
@@ -226,3 +226,51 @@ async def test_confirmed_occurrence_does_not_disappear_when_clock_is_due(db_sess
     for payload in (authority.validator_payload(), authority.narrator_payload()):
         assert [d["outcome"] for d in payload["additional_deadlines"]] == [phase["consequence"]]
     assert authority.world_move.outcome in authority.observable_consequences
+
+
+def test_deadline_receipt_is_visible_even_after_six_independent_steps():
+    from app.models.turn_authority import PlannedWorldMove, TurnAuthority
+    from app.services import provisional_narration
+    move = PlannedWorldMove(kind="deadline", source=SOURCE, outcome=EFFECT, due_phase="night", deadline_id=uuid4())
+    turn = uuid4()
+    authority = TurnAuthority(
+        campaign_id=uuid4(), trigger_turn_id=turn, player_input="Дожидаюсь ночи.",
+        action_sequence={"steps": [
+            {"step_index": i, "action_type": "wait", "status": "completed",
+             "observable_outcome": f"Прошёл час {i}."} for i in range(6)
+        ]}, world_move=move,
+    )
+    try:
+        provisional_narration.publish_outcome(turn, authority.outcome_preview())
+        assert provisional_narration.read_outcome(turn) == [
+            *[f"Прошёл час {i}." for i in range(6)], EFFECT
+        ]
+    finally:
+        provisional_narration.clear(turn)
+
+
+def test_occurrence_choice_cannot_use_a_different_kind_of_thread_or_override_the_effect():
+    from app.services.turn_outcome_resolver import _outcome_wire_model
+    threads = {
+        "a": {"source": SOURCE, "deadline_id": str(uuid4()), "due_event": TRIGGER},
+        "b": {"source": SOURCE, "deadline_id": str(uuid4()), "due_phase": "night"},
+        "c": {"source": "Пассажир ищет пропавший багаж."},
+    }
+    wire = _outcome_wire_model(
+        0, world_threads=dict.fromkeys(threads, False), thread_sources=threads,
+        world_kinds=("information", "deadline"), review_evidence="С пристани видна гавань.",
+    )
+
+    def choose(**move):
+        return wire.model_validate({
+            "action_outcomes": [], "npc_introductions": [], "observable_consequences": ["Ветер стих."],
+            "thread_reviews": {k: {"status": "active", "evidence": "E0"} for k in threads},
+            "world_move": move,
+        }).world_move
+
+    assert choose(kind="occurrence", thread_id="a").thread_id == "a"
+    assert choose(kind="information", thread_id="c", outcome=EFFECT).thread_id == "c"
+    assert choose(kind="occurrence", thread_id="b") is None
+    assert choose(kind="occurrence", thread_id="c") is None
+    assert choose(kind="occurrence", thread_id="a", outcome=EFFECT) is None
+    assert choose(kind="information", thread_id="a", outcome=EFFECT) is None
