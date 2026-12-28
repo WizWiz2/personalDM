@@ -5,7 +5,9 @@ import json
 import os
 import re
 import unicodedata
+from contextlib import contextmanager
 from pathlib import Path
+from unittest.mock import patch
 
 from app.providers.llm_provider import LLMProvider
 from app.services.memory_scribe import MemoryScribe
@@ -126,8 +128,6 @@ def install(quality_module) -> None:
     install_memory_scribe_guard()
     original_uses_mock_stream = quality_module._uses_mock_stream
     original_mock_stream_json = quality_module._mock_stream_json
-    original_scribe = MemoryScribe.extract_proposals
-    original_curator = ThesisCurator.curate_after_turn
     original_parse_player_decision = runtime.parse_player_decision
     original_generate_arc = dynamic_campaign.generate_arc
     original_normalize_arc = dynamic_campaign.normalize_arc_references
@@ -358,6 +358,20 @@ def install(quality_module) -> None:
         finally:
             dynamic_campaign.normalize_arc_references = original_normalize_arc
 
+    quality_module._uses_mock_stream = uses_mock_stream
+    quality_module._mock_stream_json = mock_stream_json
+    quality_module.generate_control_json = generate_control_json
+    runtime.parse_player_decision = parse_player_decision
+    dynamic_campaign.generate_arc = resilient_generate_arc
+
+
+@contextmanager
+def audit_memory(quality_module):
+    """Only the running benchmark owns these observers. Restore services even on failure."""
+    original_scribe = MemoryScribe.extract_proposals
+    original_curator = ThesisCurator.curate_after_turn
+    record_event = quality_module.record_control_event
+
     async def audited_scribe(self, *args, **kwargs):
         quality_module.CONTROL_STATS["scribe_calls"] += 1
         proposals = await original_scribe(self, *args, **kwargs)
@@ -386,6 +400,7 @@ def install(quality_module) -> None:
             )
             record_event("scribe", "success")
             quality_module._write_health()
+        quality_module.check_scribe_health(str(kwargs.get("assistant_content") or ""), proposals)
         return proposals
 
     async def audited_curator(self, *args, **kwargs):
@@ -405,10 +420,8 @@ def install(quality_module) -> None:
         quality_module._write_health()
         return result
 
-    quality_module._uses_mock_stream = uses_mock_stream
-    quality_module._mock_stream_json = mock_stream_json
-    quality_module.generate_control_json = generate_control_json
-    runtime.parse_player_decision = parse_player_decision
-    dynamic_campaign.generate_arc = resilient_generate_arc
-    MemoryScribe.extract_proposals = audited_scribe
-    ThesisCurator.curate_after_turn = audited_curator
+    with (
+        patch.object(MemoryScribe, "extract_proposals", audited_scribe),
+        patch.object(ThesisCurator, "curate_after_turn", audited_curator),
+    ):
+        yield

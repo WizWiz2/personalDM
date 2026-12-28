@@ -12,8 +12,7 @@ from pydantic import BaseModel, Field, ValidationError
 from app.config import settings
 from app.models.turn import ChatMessage
 from app.providers.llm_provider import LLMProvider, LLMProviderError
-from app.services.context_compiler import ContextCompiler, count_tokens
-from app.services.memory_scribe import MemoryScribe
+from app.services.context_compiler import count_tokens
 
 
 class BenchmarkControlError(RuntimeError):
@@ -338,19 +337,8 @@ def install_quality_controls(runtime) -> None:
         return
     _INSTALLED = True
 
-    original_compile_context = ContextCompiler.compile_context
-    original_scribe = MemoryScribe.extract_proposals
+    # TurnSaga already reserves the current user input in the real turn pipeline.
     base_policy = runtime.PlayerPolicy
-
-    async def reserved_compile_context(self, *args, **kwargs):
-        messages, metadata = await original_compile_context(self, *args, **kwargs)
-        acting_character_id = kwargs.get("acting_character_id")
-        current_user_content = kwargs.get("current_user_content")
-        if acting_character_id and current_user_content:
-            return ensure_current_user_message(messages, metadata, current_user_content)
-        return messages, metadata
-
-    ContextCompiler.compile_context = reserved_compile_context
 
     class SafePlayerPolicy(base_policy):
         def fallback(
@@ -645,28 +633,23 @@ initial_beliefs, visual_profile.
             raise BenchmarkControlError(f"Character Builder invalid: {error}")
         return runtime.deterministic_fallback_card(seed, location_id), "fallback"
 
-    async def strict_scribe(self, *args, **kwargs):
-        global _SCRIBE_EMPTY_STREAK
-        proposals = await original_scribe(self, *args, **kwargs)
-
-        assistant_content = str(kwargs.get("assistant_content") or "")
-        if len(assistant_content.strip()) >= 180:
-            if proposals:
-                _SCRIBE_EMPTY_STREAK = 0
-            else:
-                _SCRIBE_EMPTY_STREAK += 1
-            limit = max(4, int(os.getenv("PDM_SIM_MAX_EMPTY_SCRIBE_TURNS", "12")))
-            if quality_mode() and _SCRIBE_EMPTY_STREAK >= limit:
-                record_control_failure(
-                    "scribe_health",
-                    f"no canon candidates for {_SCRIBE_EMPTY_STREAK} meaningful turns",
-                )
-                raise BenchmarkControlError(CONTROL_FAILURES[-1])
-        return proposals
-
-
     runtime.generate_player_decision = strict_player
     runtime.evaluate_objective = strict_evaluator
     runtime.build_character_card = strict_builder
-    MemoryScribe.extract_proposals = strict_scribe
     _write_health()
+
+
+def check_scribe_health(assistant_content: str, proposals) -> None:
+    global _SCRIBE_EMPTY_STREAK
+    if len(assistant_content.strip()) >= 180:
+        if proposals:
+            _SCRIBE_EMPTY_STREAK = 0
+        else:
+            _SCRIBE_EMPTY_STREAK += 1
+        limit = max(4, int(os.getenv("PDM_SIM_MAX_EMPTY_SCRIBE_TURNS", "12")))
+        if quality_mode() and _SCRIBE_EMPTY_STREAK >= limit:
+            record_control_failure(
+                "scribe_health",
+                f"no canon candidates for {_SCRIBE_EMPTY_STREAK} meaningful turns",
+            )
+            raise BenchmarkControlError(CONTROL_FAILURES[-1])

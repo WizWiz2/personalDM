@@ -506,7 +506,8 @@ async def run_realistic_simulation() -> None:
     runtime.build_character_card = tracked_build_character_card
     runtime.generate_player_decision = resumable_generate_player_decision
     try:
-        await runtime.run_realistic_simulation_v2()
+        with transport_fix.audit_memory(quality):
+            await runtime.run_realistic_simulation_v2()
     finally:
         quality._write_health()
         write_authoritative_report()

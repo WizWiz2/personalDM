@@ -147,3 +147,43 @@ def test_player_decision_schema_rejects_unknown_mode():
         quality.PlayerDecisionPayload.model_validate(
             {"target": "narrator", "mode": "observe_forever", "intent": "Смотрю"}
         )
+
+
+def test_benchmark_import_does_not_replace_backend_services(tmp_path):
+    import os
+    import subprocess
+    import sys
+
+    from app.runtime_paths import backend_dir
+
+    # Compare identity across a cold import, including any legitimate production decorators.
+    probe = """
+from app.runtime import install_runtime
+from app.services.context_compiler import ContextCompiler
+from app.services.memory_scribe import MemoryScribe
+from app.services.thesis_curator import ThesisCurator
+install_runtime()
+before = ContextCompiler.compile_context, MemoryScribe.extract_proposals, ThesisCurator.curate_after_turn
+from tests import run_realistic_simulation
+after = ContextCompiler.compile_context, MemoryScribe.extract_proposals, ThesisCurator.curate_after_turn
+assert before == after, (before, after)
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", probe], cwd=backend_dir(), capture_output=True, text=True,
+        env=dict(os.environ, PDM_SIM_DATA_DIR=str(tmp_path), PDM_DATA_DIR=str(tmp_path)),
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_benchmark_observers_release_services_after_failure():
+    from app.services.memory_scribe import MemoryScribe
+    from app.services.thesis_curator import ThesisCurator
+    from tests import run_realistic_simulation as harness
+
+    original = MemoryScribe.extract_proposals, ThesisCurator.curate_after_turn
+    with pytest.raises(RuntimeError, match="interrupted"):
+        with harness.transport_fix.audit_memory(quality):
+            assert MemoryScribe.extract_proposals is not original[0]
+            assert ThesisCurator.curate_after_turn is not original[1]
+            raise RuntimeError("interrupted")
+    assert (MemoryScribe.extract_proposals, ThesisCurator.curate_after_turn) == original
