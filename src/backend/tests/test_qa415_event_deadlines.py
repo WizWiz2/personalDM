@@ -274,3 +274,165 @@ def test_occurrence_choice_cannot_use_a_different_kind_of_thread_or_override_the
     assert choose(kind="occurrence", thread_id="c") is None
     assert choose(kind="occurrence", thread_id="a", outcome=EFFECT) is None
     assert choose(kind="information", thread_id="a", outcome=EFFECT) is None
+
+
+async def _reviewed_plan(session, cid, scene, *, pressure=False, status="resolved", evidence="A0", requires=None):
+    """QA-415 D43/D45: the milestone is confirmed in the review of a wait result."""
+    from tests.test_qa415_meetings import Router
+
+    snapshot = await WorldMomentumService(session).snapshot(cid, scene)
+    reviews = {}
+    move = None
+    for source in snapshot["sources"]:
+        key = source["thread_id"]
+        if source.get("due_event"):
+            reviews[key] = {"status": status, "evidence": evidence, "requires": requires}
+        else:
+            reviews[key] = {"status": "active", "evidence": "E0"}
+            if pressure:
+                move = {"kind": "pressure", "thread_id": key, "outcome": "Проверка багажа задерживает высадку."}
+    contract = PlayerIntentContract(summary="Ожидаю и осматриваю причал.", actions=[
+        {"action_type": "wait", "intent": "Жду."},
+        {"action_type": "observation", "intent": "Осматриваю причал."},
+    ])
+    router = Router(world_move=move, thread_reviews=reviews, action_outcomes=[
+        {"action_index": i, "resolution": "auto_success", "safe_mundane": True, "observable_outcome": text}
+        for i, text in enumerate(("Канаты закреплены.", "Виден причал."))
+    ])
+    decision = await TurnOutcomeResolver(router).resolve(
+        SimpleNamespace(), [ChatMessage(role="system", content="Пассажиры проходят проверку.")],
+        contract.summary, contract, initiative=(InitiativePolicy(), snapshot),
+    )
+    return await ActionPlanCompiler(session).compile(cid, contract, apply_due_deadline(decision, contract, snapshot))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pressure", [True, False])
+async def test_reviewed_event_publishes_once_alongside_independent_move_and_replays(file_db, monkeypatch, pressure):
+    from app.models.turn_authority import TurnAuthority
+    from app.services.authority_narration_pipeline import AuthorityNarrationPipeline, AuthorityNarrationResult
+    from app.services.scene_state_service import SceneStateService
+    from app.services.turn_saga import TurnSaga
+    from app.services.turn_undo_service import TurnUndoService
+
+    async with file_db() as session:
+        cid, scene, *_ = await _setup(session)
+        runtime = await SceneStateService(session).ensure_runtime_state(scene)
+        runtime.active_conflict = "Проверка документов всех пассажиров"
+        await session.commit()
+        [due] = await WorldMomentumService(session).scheduled_deadlines(cid)
+        key = due["deadline_id"]
+
+    async def plan(self, **kw):
+        return await _reviewed_plan(self._session, cid, scene, pressure=pressure, requires=[0]), {}
+
+    async def generate(self, **kw):
+        from app.services.narration_publication_guard import NarrationPublicationGuard
+        text = NarrationPublicationGuard.include_critical_world_outcome(kw["authority"], "У кнехтов скрипят канаты.")
+        return AuthorityNarrationResult(text=text, telemetry={})
+
+    monkeypatch.setattr(TurnSaga, "_plan", plan)
+    monkeypatch.setattr(AuthorityNarrationPipeline, "generate", generate)
+    for repeat in (False, True):
+        result = await _play(file_db, cid, scene)
+        assert "Generation failed" not in result, result
+        async with file_db() as check:
+            turn = await check.scalar(select(Turn).where(Turn.role == "assistant", Turn.status == "active"))
+            auth = TurnAuthority.model_validate(json.loads(turn.context_snapshot)["turn_authority"])
+            assert [str(m.deadline_id) for m in auth.deadline_moves()] == [key]
+            assert auth.outcome_preview().count(due["outcome"]) == 1
+            assert auth.world_move.kind == ("pressure" if pressure else "deadline")
+            assert turn.content.count(EFFECT) == 1
+            receipt = await check.get(Event, key)
+            assert json.loads(receipt.source_turns) == [turn.id]
+            effects = (await check.scalars(select(TruthEventRecord).where(
+                TruthEventRecord.source_kind == "scheduled_world_event", TruthEventRecord.status == "active"))).all()
+            [effect] = effects
+            assert effect.source_turn_id == turn.id
+            assert json.loads(effect.payload_json) == {"deadline_id": key, "trigger": TRIGGER, "trigger_actions": [0]}
+            assert not await WorldMomentumService(check).scheduled_deadlines(cid)
+            if pressure:
+                event = await check.scalar(select(Event).where(Event.event_type == "world_initiative:pressure"))
+                assert json.loads(event.source_turns) == [turn.id]
+            if repeat:
+                break
+            assert await TurnUndoService(check).undo_last_pair(cid)
+            await check.commit()
+        async with file_db() as after:
+            assert (await after.get(TruthEventRecord, effect.event_id)).status == "reverted"
+            assert not await after.scalar(select(Event).where(Event.event_type.like("world_initiative:%")))
+            assert await WorldMomentumService(after).scheduled_deadlines(cid) == [due]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status,evidence,requires,failed,expected", [
+    ("resolved", "A0", None, 1, True),
+    ("resolved", "A0", [], 0, False),
+    ("resolved", "A0", [1], 1, False),
+    ("active", "A0", [0], None, False),
+    ("resolved", "E0", [0], None, False),
+    ("superseded", "A0", [0], None, False),
+])
+async def test_only_current_completed_action_evidence_can_trigger_schedule(
+    db_session, status, evidence, requires, failed, expected,
+):
+    from tests.test_qa415_meetings import _authority
+    cid, scene, *_ = await _setup(db_session)
+    plan = await _reviewed_plan(db_session, cid, scene, status=status, evidence=evidence, requires=requires)
+    assert not (await _authority(db_session, cid, scene, plan)).deadline_moves()
+    plan.scene_transition.execution_report = {"steps": [
+        {"source_action_index": i, "step_index": i, "action_type": "wait",
+         "status": "completed" if i != failed else "blocked", "observable_outcome": TRIGGER["outcome"]}
+        for i in range(2)
+    ]}
+    authority = await _authority(db_session, cid, scene, plan)
+    assert bool(authority.deadline_moves()) is expected
+    assert not authority.world_thread_closures
+
+
+@pytest.mark.asyncio
+async def test_review_cannot_survive_a_changed_agreement_or_a_late_failed_receipt(db_session):
+    from tests.test_qa415_meetings import _authority
+
+    cid, scene, *_ = await _setup(db_session)
+    plan = await _reviewed_plan(db_session, cid, scene)
+    plan.scene_transition.execution_report = {"steps": [
+        {"step_index": 0, "source_action_index": 0, "status": "completed", "observable_outcome": "Судно у берега."},
+    ]}
+    auth = await _authority(db_session, cid, scene, plan)
+    [move] = auth.deadline_moves()
+    auth.action_sequence["steps"].append({"step_index": 1, "source_action_index": 0, "status": "blocked"})
+    auth.retain_executed_effects()
+    assert not auth.deadline_moves()
+    assert move.outcome not in auth.outcome_preview()
+
+    plan.scene_transition.execution_report["steps"] = plan.scene_transition.execution_report["steps"][:1]
+    await SessionZeroService(db_session).update(cid, SessionZeroUpdate(custom_fields={
+        "scheduled_deadlines": [{**DUE, "consequence": "Рейс продлён до вечера."}],
+    }))
+    [changed] = await WorldMomentumService(db_session).scheduled_deadlines(cid)
+    assert str(move.deadline_id) == changed["deadline_id"] and move.outcome != changed["outcome"]
+    assert not (await _authority(db_session, cid, scene, plan)).deadline_moves()
+
+
+@pytest.mark.asyncio
+async def test_rejected_independent_arrival_cannot_leave_a_confirmed_event_without_a_primary_move(db_session):
+    from app.models.turn_authority import PlannedWorldMove
+    from app.services.scene_state_service import SceneStateService
+    from tests.test_qa415_meetings import _authority
+
+    cid, scene, *_ = await _setup(db_session)
+    runtime = await SceneStateService(db_session).ensure_runtime_state(scene)
+    runtime.active_conflict = "Ожидание портового инспектора"
+    await db_session.commit()
+    plan = await _reviewed_plan(db_session, cid, scene)
+    plan.scene_transition.execution_report = {"steps": [
+        {"step_index": 0, "source_action_index": 0, "status": "completed", "observable_outcome": "Канаты натянуты."},
+    ]}
+    plan.world_move = PlannedWorldMove(kind="arrival", source=runtime.active_conflict,
+                                       outcome="На борт поднялся инспектор.")
+    plan.observable_consequences = [plan.world_move.outcome]
+    auth = await _authority(db_session, cid, scene, plan)
+    assert auth.world_move is not None and auth.world_move.due_event is not None
+    assert not auth.additional_deadlines
+    assert plan.world_move.outcome not in auth.outcome_preview()

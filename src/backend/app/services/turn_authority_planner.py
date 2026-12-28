@@ -133,6 +133,7 @@ class CoordinatedTurnPlan(TurnPlan):
     place_introductions: list[PlannedPlaceIntroduction] = Field(default_factory=list, max_length=1)
     world_move: PlannedWorldMove | None = None
     phase_window: PhaseWindow | None = None
+    reviewed_deadlines: list[PlannedWorldMove] = Field(default_factory=list, max_length=4)
     addressed_response_requested: bool = False
     addressed_response: AddressedResponse | None = None
     personal_name_revealed: bool = False

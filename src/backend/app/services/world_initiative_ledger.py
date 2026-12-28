@@ -123,22 +123,24 @@ class WorldInitiativeLedger:
                 self.move_before = before
             # Offscreen NPC events happen at that NPC's actual location.
             location_id = UUID(actor.current_location_id)
-        if move.kind == "deadline" and move.due_event and move.deadline_id:
-            # The immutable occurrence survives undo as a reverted audit record. The one-shot
-            # deadline receipt below is retractable. Both belong to the same assistant pair.
-            await WorldReducer(self._session).append_and_reduce(
-                authority.campaign_id, CanonicalEventCreate(
-                    event_key=f"scheduled_event:{assistant_turn_id}:{move.deadline_id}",
-                    event_type="scheduled_world_event", source_kind="scheduled_world_event",
-                    source_turn_id=assistant_turn_id, world_time=authority.scene_time,
-                    description=move.due_event.outcome,
-                    payload={"deadline_id": str(move.deadline_id), "trigger": move.due_event.model_dump()},
-                ),
-            )
         primary_id = None
         for index, item in enumerate([move, *authority.additional_deadlines]):
-            if index and (item.kind != "deadline" or not item.deadline_id or not item.due_phase):
-                raise ValueError("Invalid phase receipt")
+            if index and (item.kind != "deadline" or not item.deadline_id
+                          or bool(item.due_phase) == bool(item.due_event)):
+                raise ValueError("Invalid scheduled deadline receipt")
+            if item.kind == "deadline" and item.due_event and item.deadline_id:
+                # Both receipts belong to the same assistant pair, including when
+                # a separate NPC initiative occupies the primary world move.
+                await WorldReducer(self._session).append_and_reduce(
+                    authority.campaign_id, CanonicalEventCreate(
+                        event_key=f"scheduled_event:{assistant_turn_id}:{item.deadline_id}",
+                        event_type="scheduled_world_event", source_kind="scheduled_world_event",
+                        source_turn_id=assistant_turn_id, world_time=authority.scene_time,
+                        description=item.due_event.outcome,
+                        payload={"deadline_id": str(item.deadline_id), "trigger": item.due_event.model_dump(),
+                                 **({"trigger_actions": item.trigger_actions} if item.trigger_actions else {})},
+                    ),
+                )
             created = await EventRepository(self._session).create(
                 authority.campaign_id,
                 EventCreate(

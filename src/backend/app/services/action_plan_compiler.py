@@ -893,6 +893,7 @@ class ActionPlanCompiler:
             place_introductions=decision.place_introductions,
             world_move=decision.world_move,
             phase_window=decision.phase_window,
+            reviewed_deadlines=decision.reviewed_deadlines,
             world_thread_closures=decision.world_thread_closures,
             opened_threads=decision.opened_threads,
             established_facts=decision.established_facts,

@@ -105,6 +105,8 @@ class PlannedWorldMove(BaseModel):
     thread_id: UUID | None = None  # durable TE2 ID, never the request-local selector
     deadline_id: UUID | None = None
     due_event: ScheduledWorldEvent | None = None
+    # Only a milestone confirmed by current action results depends on executor receipts.
+    trigger_actions: list[int] | None = Field(default=None, min_length=1, max_length=8)
     # Explicit clock phase for a scheduled deadline. Non-deadline beats leave it null.
     due_phase: Literal["dawn", "morning", "day", "evening", "night"] | None = None
 
@@ -397,19 +399,35 @@ class TurnAuthority(BaseModel):
             refs["request_outcome"] = self.addressed_response.request_outcome.decision
         return refs
 
-    def retain_executed_effects(self) -> None:
-        """Recheck after deferred inventory steps. One action may produce several receipts."""
-        grouped: dict[int, list[str]] = {}
-        for index, step in enumerate((self.action_sequence or {}).get("steps", [])):
+    @staticmethod
+    def action_coverage(steps: list[dict]) -> tuple[set[int], set[int]]:
+        """An action is complete only if every receipt for its source index succeeded."""
+        attempted, failed = set(), set()
+        for index, step in enumerate(steps):
             source = step.get("source_action_index")
             if source is None:
                 source = step.get("step_index", index)
-            grouped.setdefault(source, []).append(step.get("status"))
-        completed = {i for i, statuses in grouped.items() if all(s == "completed" for s in statuses)}
+            attempted.add(source)
+            if step.get("status") != "completed":
+                failed.add(source)
+        return attempted, attempted - failed
+
+    def retain_executed_effects(self) -> None:
+        """Recheck after deferred inventory steps. One action may produce several receipts."""
+        attempted, completed = self.action_coverage((self.action_sequence or {}).get("steps", []))
 
         def supported(effect: ActionEffect) -> bool:
-            required = grouped if effect.requires is None else effect.requires
+            required = attempted if effect.requires is None else effect.requires
             return completed.issuperset(required)
+
+        # A late handoff can add a blocked receipt to an otherwise completed action.
+        unsupported = [m for m in self.deadline_moves()
+                       if m.trigger_actions and not completed.issuperset(m.trigger_actions)]
+        if unsupported:
+            self.additional_deadlines = [m for m in self.additional_deadlines if m not in unsupported]
+            if self.world_move in unsupported:
+                self.world_move = self.additional_deadlines.pop(0) if self.additional_deadlines else None
+            self.executed_sequence_owns_outcomes()
 
         self.world_thread_closures = list(filter(supported, self.world_thread_closures))
         self.opened_threads = list(filter(supported, self.opened_threads))

@@ -330,6 +330,7 @@ class TurnOutcomeDecision(BaseModel):
     item_property_changes: list[ItemPropertyChange] = Field(default_factory=list, max_length=8)
     world_move: PlannedWorldMove | None = None
     phase_window: PhaseWindow | None = None
+    reviewed_deadlines: list[PlannedWorldMove] = Field(default_factory=list, max_length=4)
     world_thread_closures: list[WorldThreadClosure] = Field(default_factory=list, max_length=12)
     opened_threads: list[OpenedThread] = Field(default_factory=list, max_length=1)
     established_facts: list[FactClaim] = Field(default_factory=list, max_length=4)

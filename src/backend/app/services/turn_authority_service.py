@@ -10,7 +10,7 @@ from app.models.truth_engine import CLOSED_THREAD_STATUSES
 from app.db.repositories.campaign_repo import CampaignRepository
 from app.db.repositories.campaign_setup_repo import CampaignSetupRepository
 from app.db.repositories.entity_repo import EntityRepository
-from app.models.turn_authority import ExistingNpcArrival, TurnAuthority
+from app.models.turn_authority import ExistingNpcArrival, PlannedWorldMove, TurnAuthority
 from app.db.tables import Entity, Location
 from app.services.entity_identity import identity_key
 from app.services.scene_state_service import SceneStateService
@@ -123,7 +123,9 @@ class TurnAuthorityService:
         momentum = WorldMomentumService(self._session)
         window = plan.phase_window if plan else None
         schedule = []
-        if plan and effective_scene_id and (window or (plan.world_move and plan.world_move.deadline_id)):
+        if plan and effective_scene_id and (
+            window or plan.reviewed_deadlines or (plan.world_move and plan.world_move.deadline_id)
+        ):
             schedule = await momentum.scheduled_deadlines(campaign_id)
         if (window and target_state and plan.resolution not in {"failure", "uncertain"}
                 and not plan.narration_policy.pending_player_choice):
@@ -206,8 +208,6 @@ class TurnAuthorityService:
         # A clock proposal is advisory. Only executed phases supply the ordered receipts.
         if window and world_move and world_move.deadline_id and world_move.due_phase:
             world_move = None
-        if world_move is None and deadlines:
-            world_move = deadlines.pop(0)
 
         present_names = list(target_state.participant_names) if target_state else []
         present_keys = {identity_key(value) for value in present_names}
@@ -228,13 +228,20 @@ class TurnAuthorityService:
         executed_steps = (
             (plan.scene_transition.execution_report or {}).get("steps", []) if plan else []
         )
-        source_groups = {}
-        for index, step in enumerate(executed_steps):
-            source = step.get("source_action_index")
-            source = step.get("step_index", index) if source is None else source
-            source_groups.setdefault(source, []).append(step.get("status"))
-        completed_indices = {source for source, statuses in source_groups.items()
-                             if all(status == "completed" for status in statuses)}
+        _, completed_indices = TurnAuthority.action_coverage(executed_steps)
+
+        if (plan and plan.reviewed_deadlines and not plan.narration_policy.pending_player_choice
+                and plan.resolution not in {"failure", "uncertain"}):
+            # Match the whole frozen agreement, including the trigger and consequence.
+            # A schedule slot may have changed or fired since intent resolution.
+            pending = {d["deadline_id"]: d for d in schedule if d.get("due_event")}
+            for reviewed in plan.reviewed_deadlines:
+                due = pending.get(str(reviewed.deadline_id))
+                if (due and reviewed.trigger_actions and completed_indices.issuperset(reviewed.trigger_actions)
+                        and (not world_move or world_move.deadline_id != reviewed.deadline_id)
+                        and reviewed == PlannedWorldMove(**due, trigger_actions=reviewed.trigger_actions)):
+                    deadlines.append(reviewed)
+                    del pending[str(reviewed.deadline_id)]
 
         def prerequisite_completed(effect) -> bool:
             return effect.after_action_index is None or effect.after_action_index in completed_indices
@@ -266,6 +273,8 @@ class TurnAuthorityService:
             npc.arrives for npc in npc_resolution.new_introductions
         ):
             world_move = None  # A stranger walks in only as a typed newcomer, never as prose alone.
+        if world_move is None and deadlines:
+            world_move = deadlines.pop(0)
         if world_move and world_move.kind == "arrival" and world_move.actor_id:
             # The thread's own person (e.g. the one sent for) is who the world brings here.
             arriving = await self._session.get(Entity, str(world_move.actor_id))

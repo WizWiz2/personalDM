@@ -257,9 +257,11 @@ Mark fulfilled conditions resolved, displaced assumptions superseded, uncertaint
 revoke completed transfers or demand an already heard introduction. The quoted old goal is not
 proof it is still unfulfilled. If you cannot cite an anchor, use uncertain with null evidence.
 A world_move may select only a thread reviewed active with evidence.
-Choose occurrence for a due_event thread ONLY when the world actually reaches that milestone
-this turn. A proposed trip, a prediction, the hero changing rooms or a clock phase alone does
-not establish it. The engine supplies the event and consequence. Never repeat them in other fields.
+For due_event, resolved means the scheduled milestone actually occurs in an action result
+this turn. Cite that A-index as evidence. This leaves world_move free for an independent beat.
+Choose occurrence on an active thread only for a milestone happening independently of actions.
+A proposal, prediction, prior mention, room change or clock alone never confirms it.
+The engine supplies the scheduled consequence. Never repeat it in other fields.
 OPENED THREADS: when this outcome leaves a new unfinished agenda in the world (a promise someone
 made, an errand, a threat that now hangs, a question someone will pursue), type at most one in
 opened_threads: a one-sentence summary and the cast IDs it concerns. It is a directorial note for
@@ -1294,6 +1296,20 @@ def _review_dependencies(review: dict, count: int) -> list[int] | None:
     return required if evidence is None else sorted({*(required or []), evidence})
 
 
+def _reviewed_deadlines(reviews, threads, schedule, decision: TurnOutcomeDecision) -> list[PlannedWorldMove]:
+    """Only an action result from this turn can confirm a milestone via the review channel."""
+    evidence = {f"A{o.action_index}" for o in decision.action_outcomes if o.resolution == "auto_success"}
+    bindings = {
+        threads[key]["deadline_id"]: _review_dependencies(review, len(decision.action_outcomes))
+        for key, review in reviews.items()
+        if threads[key].get("due_event") and review["status"] == "resolved" and review["evidence"] in evidence
+    }
+    return [
+        PlannedWorldMove(**due, trigger_actions=bindings[due["deadline_id"]])
+        for due in schedule if due.get("due_event") and due["deadline_id"] in bindings
+    ]
+
+
 def _review_evidence_text(ref: str | None, draft, sources: dict[str, str]) -> str:
     """Provenance of a selected anchor: its engine-owned line or the approved action result."""
     if not ref:
@@ -1883,12 +1899,17 @@ class TurnOutcomeResolver:
                 thread for thread in decision.opened_threads if _meeting_supported(thread, contract, decision)
             ]
             if draft.thread_reviews is not None:
+                reviews = draft.thread_reviews.model_dump()
+                if "deadline" in policy.world_moves:
+                    decision.reviewed_deadlines = _reviewed_deadlines(
+                        reviews, threads, momentum.get("scheduled_deadlines", ()), decision,
+                    )
                 review_sources = _evidence_sources(authoritative_context + "\n" + player_input)
                 decision.world_thread_closures = [WorldThreadClosure(
                     requires=_review_dependencies(review, len(contract.actions)),
                     source=threads[key]["source"], actor_id=threads[key].get("actor_id"),
                     thread_id=threads[key].get("te2_thread_id"), status=review["status"], evidence=_review_evidence_text(review["evidence"], draft, review_sources)[:1000],
-                ) for key, review in draft.thread_reviews.model_dump().items()
+                ) for key, review in reviews.items()
                   if review["status"] in {"resolved", "superseded"}
                   and not threads[key].get("deadline_id") and not threads[key].get("due_phase")]
             decision.established_facts = _bound_fact_claims(
