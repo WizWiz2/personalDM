@@ -153,6 +153,7 @@ class PlayerIntentContract(BaseModel):
     actions: list[PlayerActionIntent] = Field(default_factory=list, max_length=8)
 
     # Speech/response ownership is separate from executable world actions.
+    speech_before_travel: bool = False
     addressed_response_requested: bool = False
     addressed_character_name: str | None = Field(default=None, max_length=120)
     addressed_character_id: UUID | None = None

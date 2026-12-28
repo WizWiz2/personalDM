@@ -236,6 +236,8 @@ The typed facts define positions, custody and movement. Report ONLY these bans:
    not in present_characters, allowed_new_npcs or allowed_existing_npc_arrivals speaks here in
    quotes. Unnamed, non-speaking background (a crowd, patrons, passers-by) is allowed.
    observed_elsewhere permits a sighting at the specified distant place only.
+   A before_departure answer by a person in present_before_departure belongs to the original
+   location, before the trip. It does not place the speaker at the destination.
    MENTIONING someone who is not here is allowed: names in dialogue, memories, rumours, elsewhere.
    Set known_absent_name to the exact known_absent_characters entry when it is one, else null.
 2. canon_conflict: prose denies or overwrites a canon entry (F facts, N notes, E facts this turn

@@ -207,7 +207,7 @@ class SceneStateService:
             for exit_row, source_name, target_name in rows
         ]
 
-    async def get(self, campaign_id: UUID, scene_id: UUID) -> SceneStateRead:
+    async def get(self, campaign_id: UUID, scene_id: UUID, *, physical_only: bool = False) -> SceneStateRead:
         scene = await self._session.get(Scene, str(scene_id))
         if not scene or scene.campaign_id != str(campaign_id):
             raise ValueError("Scene not found in campaign")
@@ -229,9 +229,9 @@ class SceneStateService:
                 .order_by(Entity.canonical_name)
             )
         ).all()
-        if scene.status == "active" and location_id:
+        if (scene.status == "active" or physical_only) and location_id:
             # SceneParticipant on completed scenes is historical provenance.
-            # An ACTIVE scene, however, must expose only current physical
+            # A live scene or departure projection must expose only physical
             # occupants: a past membership row cannot teleport an NPC back
             # after Scribe or structured actions moved them elsewhere.
             participant_rows = [

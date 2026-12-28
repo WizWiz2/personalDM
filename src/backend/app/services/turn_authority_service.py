@@ -92,14 +92,13 @@ class TurnAuthorityService:
             await self._entities.get_character(selected_actor_id) if selected_actor_id else None
         )
 
-        source_state = (
-            await self._scene_state.get(campaign_id, source_scene_id) if source_scene_id else None
-        )
         effective_scene_id = target_scene_id or source_scene_id
         target_state = (
-            await self._scene_state.get(campaign_id, effective_scene_id)
-            if effective_scene_id
-            else None
+            await self._scene_state.get(campaign_id, effective_scene_id) if effective_scene_id else None
+        )
+        source_state = target_state if source_scene_id == effective_scene_id else (
+            await self._scene_state.get(campaign_id, source_scene_id, physical_only=True)
+            if source_scene_id else None
         )
 
         plot_source = getattr(target_state, "active_conflict", None)
@@ -288,11 +287,13 @@ class TurnAuthorityService:
             present_names.append(matches[0]["actor_name"])
         present_keys = {identity_key(value) for value in present_names}
         # A typed trip leaves people at its source: they share the steps before departure.
-        left_behind = [
-            name for name in (source_state.participant_names if source_state and target_state
-                              and source_state.location_id != target_state.location_id else [])
-            if identity_key(name) not in present_keys
-        ]
+        departure_cast = {}
+        if source_state and target_state and source_state.location_id != target_state.location_id:
+            departure_cast = {
+                ref: name for ref, name in zip(source_state.participant_ids, source_state.participant_names)
+                if ref not in target_state.participant_ids
+            }
+        left_behind = list(departure_cast.values())
         all_characters = await self._entities.list_by_campaign(
             campaign_id,
             entity_type="character",
@@ -309,6 +310,18 @@ class TurnAuthorityService:
         # They have no entity row until materialization but are already known
         # to be absent in this turn's narrator and validator frames.
         absent_names.extend(npc.canonical_name for npc in npc_resolution.new_introductions if npc.offscreen)
+
+        # The answer stays with its original speaker. No destination beat or arrival is granted.
+        findings = list(plan.information_results) if plan else []
+        if (plan and plan.speech_before_travel and planned_response
+                and planned_response.after_action_index is None
+                and planned_response.speaker_id in departure_cast):
+            speaker = planned_response.speaker_id
+            findings = [
+                r.model_copy(update={"before_departure": True, "speaker_name": departure_cast[speaker]})
+                if r.source == "witness" and r.speaker_id == speaker else r
+                for r in findings
+            ]
 
         planned_disposition = plan.scene_disposition if plan else "stay"
         disposition = (
@@ -386,7 +399,7 @@ class TurnAuthorityService:
                     if not (plan.world_move and plan.world_move != world_move and value == plan.world_move.outcome)
                 ] if plan else []
             ),
-            information_results=list(plan.information_results) if plan else [],
+            information_results=findings,
             character_beats=(list(plan.character_beats) if plan else []),
             addressed_response=(
                 planned_response.model_copy(deep=True)

@@ -6,7 +6,7 @@ from operator import or_
 from typing import Annotated, Any, Literal, get_args
 from uuid import UUID
 
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, create_model, model_validator
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, PrivateAttr, create_model, model_validator
 
 from pydantic.json_schema import SkipJsonSchema
 
@@ -201,6 +201,7 @@ class PlayerIntentContractDraft(BaseModel):
 
     summary: str = Field(min_length=2, max_length=500)
     spoken_identity_evidence: str | None = Field(default=None, max_length=500)
+    _speech_before_travel: bool = PrivateAttr(default=False)
     inquiries: list[Inquiry] = Field(default_factory=list, max_length=12)
     spoken_contributions: list[str] = Field(default_factory=list, max_length=8)
     actions: list[PlayerActionIntentDraft] = Field(max_length=8)
@@ -704,6 +705,7 @@ def normalize_intent_draft(
         {
             "summary": summary,
             "inquiries": _inquiries(draft, actions),
+            "speech_before_travel": draft._speech_before_travel,
             "spoken_contributions": [text for text in draft.spoken_contributions if text and text in player_input],
             "spoken_identity_evidence": (
                 draft.spoken_identity_evidence
@@ -843,6 +845,15 @@ class PlayerIntentInterpreter:
         if delegated and not draft.pending_player_choice:
             draft.pending_player_choice = delegated[0]
         kept = [index for index, a in enumerate(draft.actions) if a.contribution_kind == "world_action"]
+        # Freeze order before removing speech. Mixed speech on both sides of a trip
+        # cannot grant all questions to the person left behind.
+        departure = next((i for i in kept if draft.actions[i].action_type == "movement"), None)
+        speech = [i for i, act in enumerate(draft.actions) if act.contribution_kind == "speech"
+                  and act.actor_role == "speaker"]
+        draft._speech_before_travel = bool(
+            departure is not None and speech and max(speech) < departure
+            and all(draft.actions[i].evidence_quote in draft.spoken_contributions for i in speech)
+        )
         remap = {old: new for new, old in enumerate(kept)}
         for inquiry in draft.inquiries:
             inquiry.action_index = remap.get(inquiry.action_index)

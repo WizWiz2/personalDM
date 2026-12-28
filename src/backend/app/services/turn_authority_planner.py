@@ -137,6 +137,7 @@ class CoordinatedTurnPlan(TurnPlan):
     reviewed_deadlines: list[PlannedWorldMove] = Field(default_factory=list, max_length=4)
     addressed_response_requested: bool = False
     addressed_response: AddressedResponse | None = None
+    speech_before_travel: bool = False
     information_results: list[InformationResult] = Field(default_factory=list)
     personal_name_revealed: bool = False
     identity_reveal_requested: bool = False

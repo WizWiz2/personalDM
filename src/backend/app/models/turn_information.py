@@ -26,16 +26,19 @@ class Answer(BaseModel):
 class InformationResult(Inquiry):
     status: Literal["answered", "unavailable"]
     detail: str = Field(min_length=1)
+    before_departure: bool = False
     speaker_id: UUID | None = None
     speaker_name: str | None = None
     item_id: UUID | None = None
 
     def unavailable(self, reason: str):
         return self.model_copy(update={"status": "unavailable", "detail": reason,
-                                      "speaker_id": None, "speaker_name": None})
+                                      "speaker_id": None, "speaker_name": None, "before_departure": False})
 
     def line(self) -> str:
         source = {"witness": self.speaker_name or "Собеседник", "inspection": "Осмотр",
                   "document": "Документ", "state": "Обстановка"}[self.source]
+        if self.before_departure:
+            source = f"{source} (до ухода)"
         result = "Нет ответа. " if self.status == "unavailable" else ""
         return f"{source} · {self.question} — {result}{self.detail}"

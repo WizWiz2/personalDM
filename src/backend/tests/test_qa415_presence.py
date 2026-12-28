@@ -65,3 +65,64 @@ async def test_first_visit_after_world_move_agrees_with_presence_check_and_hides
         assert "Йонас" in auth.executed_steps()[1]["outcome"]
         assert hidden.canonical_name not in auth.executed_steps()[1]["outcome"]
         assert (await check.get(Character, str(npc))).current_location_id == str(pier)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("timing", ["before", "after", "not_present", "stale"])
+async def test_witness_answer_belongs_to_departure_without_bringing_the_speaker(file_db, timing):
+    from types import SimpleNamespace
+    from app.models.turn import ChatMessage
+    from app.services.player_intent_interpreter import (
+        PlayerIntentContractDraft, PlayerIntentInterpreter, normalize_intent_draft,
+    )
+    from app.services.turn_outcome_materializer import TurnOutcomeMaterializer
+    from app.services.turn_outcome_resolver import TurnOutcomeResolver
+    from tests.test_qa415_meetings import Router
+
+    async with file_db() as session:
+        cid, scene, npc, hall, pier = await _world(session)
+        if timing != "not_present":
+            await SceneRepository(session).add_participant(scene, npc)
+        if timing == "stale":
+            from app.db.repositories.location_repo import LocationRepository
+            from app.models.location import LocationCreate
+            away = await LocationRepository(session).create(cid, LocationCreate(canonical_name="Склад"))
+            await PresenceService(session).move_to_location(cid, npc, away.id, expected_origin=hall)
+            hall = away.id
+        quote, trip = "Йонас, который час?", "Иду к пристани."
+        text = f"{trip} {quote}" if timing == "after" else f"{quote} {trip}"
+        speech = dict(contribution_kind="speech", evidence_quote=quote, intent=quote)
+        move = dict(contribution_kind="world_action", action_type="movement", intent=trip,
+                    destination_location="Пристань", place=str(pier), movement_method="ordinary")
+        draft = PlayerIntentContractDraft(summary=text, addressed_response_requested=True,
+            addressed_character_name="Йонас", inquiries=[dict(source="witness", question="Время?")],
+            actions=[move, speech] if timing == "after" else [speech, move])
+        syntax = SimpleNamespace(action_roles=[], uniform_action_role=None, information_request_only=False)
+        PlayerIntentInterpreter(None, SimpleNamespace(analyze=lambda *args: syntax))._apply_ownership(
+            draft, text, None)
+        contract = normalize_intent_draft(draft, text)
+        contract.addressed_character_id = npc
+        clock = "Без четверти девять."
+        router = Router(answers={"Q0": dict(status="answered", detail=clock)},
+            action_outcomes=[_success(0, "Ирма вышла к воде.")])
+        msg = ChatMessage(role="system", content=f"Physically present characters: Йонас [id={npc}]")
+        decision = await TurnOutcomeResolver(router).resolve(SimpleNamespace(), [msg], text, contract,
+            known_cast={str(npc): "Йонас"}, known_places={str(pier): "Пристань"})
+        auth = await _execute(session, cid, scene, contract, decision)
+        await TurnOutcomeMaterializer(session).materialize(auth, source_turn_id=auth.trigger_turn_id)
+        [answer] = auth.information_results
+        if timing == "before":
+            assert (answer.status, answer.detail, answer.speaker_id) == ("answered", clock, npc)
+            assert answer.before_departure and answer.speaker_name == "Йонас"
+            assert answer.line() in auth.outcome_preview()
+        else:
+            assert answer.status == "unavailable" and answer.speaker_id is None and answer.detail != clock
+        if timing == "stale":
+            assert "Йонас" not in auth.present_before_departure
+        assert auth.beat_owner_id is None and auth.addressed_response is None
+        assert "Йонас" not in auth.present_character_names
+        await session.commit()
+    async with file_db() as check:
+        assert npc not in await SceneRepository(check).get_participants(auth.target_scene_id)
+        assert (await check.get(Character, str(npc))).current_location_id == str(hall)
+        assert (await check.get(Character, str(auth.player_character_id))).current_location_id == str(pier)

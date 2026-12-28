@@ -452,6 +452,8 @@ class TurnAuthority(BaseModel):
 
         def bind(result: InformationResult) -> InformationResult:
             if result.source == "witness":
+                if result.before_departure and result.speaker_id and result.speaker_name:
+                    return result
                 if (not response or not response.speaker_id or response.speaker_id != self.beat_owner_id
                         or (result.speaker_id and result.speaker_id != response.speaker_id)
                         or (response.after_action_index is not None and response.after_action_index not in completed)):

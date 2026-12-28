@@ -145,7 +145,8 @@ class TurnSaga:
             "pretend the player witnessed their arrival. All other unsanctioned "
             "people, item custody changes and physical movements remain forbidden. "
             + ("Render information_results concretely. Preserve unavailable answers and attribute witness "
-               "claims or document contents to their sources. " if authority.information_results else "")
+               "claims or document contents to their sources. Render before_departure replies before the trip "
+               "without bringing the speaker along. " if authority.information_results else "")
             + "Everything else in the facts "
             "is optional context.\n\n"
             "Render the immediate result as natural Russian literary prose in narrative_person, also "

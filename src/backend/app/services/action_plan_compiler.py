@@ -914,6 +914,7 @@ class ActionPlanCompiler:
             character_beats=decision.character_beats,
             addressed_response=decision.addressed_response,
             information_results=decision.information_results,
+            speech_before_travel=contract.speech_before_travel,
             narration_guidance=decision.narration_guidance,
         )
         if plan.scene_transition.sequence_payload is not None:
