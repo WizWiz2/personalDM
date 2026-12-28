@@ -11,6 +11,7 @@ from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, create_model
 from pydantic.json_schema import SkipJsonSchema
 
 from app.config import settings
+from app.models.turn_information import Inquiry
 from app.models.item_state import RequestedInventoryAction
 from app.models.player_intent import DayPart, IntentActionType, PlayerIntentContract
 from app.models.turn import ChatMessage
@@ -36,6 +37,12 @@ _INTENT_PROMPT = """[PLAYER INTENT INTERPRETER]
 Freeze only the human's voluntary contribution, in Russian. Return PlayerIntentContractDraft.
 Never decide feasibility, outcomes, NPC reactions, routes, emotions or next player choices.
 summary is a short paraphrase (at most 500 characters); actions is required, ordered, maximum 8.
+
+inquiries: one short question per distinct piece of information sought, even alongside actions.
+Use witness for addressed factual questions, state for questions to the narrator (both action_index=null).
+For inspection and document reading give the zero-based index in actions BEFORE speech is removed.
+Registered documents require item_read and subject_item_id. Use [] for greetings, orders and acts
+without an information goal. Do not supply answers.
 
 Speech is NOT an executable action, even in imperative form: "назовись", "объясни, откуда знаешь
 меня", "ответь на вопрос" request information. For dialogue-only input use actions=[],
@@ -191,6 +198,7 @@ class PlayerIntentContractDraft(BaseModel):
 
     summary: str = Field(min_length=2, max_length=500)
     spoken_identity_evidence: str | None = Field(default=None, max_length=500)
+    inquiries: list[Inquiry] = Field(default_factory=list, max_length=12)
     spoken_contributions: list[str] = Field(default_factory=list, max_length=8)
     actions: list[PlayerActionIntentDraft] = Field(max_length=8)
     addressed_response_requested: bool = False
@@ -318,7 +326,7 @@ class _IntentWire(PlayerIntentContractDraft):
         json_schema_extra={
             "additionalProperties": False,
             "required": [
-                "summary", "actions", "protected_player_decisions",
+                "summary", "actions", "inquiries", "protected_player_decisions",
                 "addressed_response_requested", "addressed_character_name",
                 "identity_reveal_requested", "information_request_only", "world_state_question",
                 "time_advance",
@@ -609,6 +617,31 @@ def _normalized_action(
     return payload
 
 
+def _inquiries(draft: PlayerIntentContractDraft, actions: list[dict]) -> list[Inquiry]:
+    """Keep specific questions, with one source per inspection even if the summary omitted it."""
+    result = []
+    covered = set()
+    for request in draft.inquiries:
+        index = request.action_index
+        if request.source in {"state", "witness"}:
+            request = request.model_copy(update={"action_index": None})
+        elif index is not None and index < len(actions):
+            covered.add(index)
+            if actions[index]["expected_effect"] == "item_read":
+                request = request.model_copy(update={"source": "document"})
+        result.append(request)
+    for index, action in enumerate(actions):
+        if index in covered or len(result) >= 12:
+            continue
+        read = action["expected_effect"] == "item_read"
+        if read or (action["action_type"] == "observation" and action["expected_effect"] == "ordinary"):
+            result.append(Inquiry(source="document" if read else "inspection",
+                                  action_index=index, question=action["intent"][:200]))
+    if not result and draft.world_state_question:
+        result.append(Inquiry(source="state", question=draft.summary[:200]))
+    return result
+
+
 def normalize_intent_draft(
     draft: PlayerIntentContractDraft,
     player_input: str,
@@ -662,6 +695,7 @@ def normalize_intent_draft(
     return PlayerIntentContract.model_validate(
         {
             "summary": summary,
+            "inquiries": _inquiries(draft, actions),
             "spoken_contributions": [text for text in draft.spoken_contributions if text and text in player_input],
             "spoken_identity_evidence": (
                 draft.spoken_identity_evidence
@@ -716,7 +750,7 @@ _MUNDANE_PROMPT = (
 
 def is_mundane_contract(contract: PlayerIntentContract) -> bool:
     """Exactly one ordinary own act with no item, person, place, time, choice or question in it."""
-    if len(contract.actions) != 1 or contract.addressed_response_requested or contract.time_advance \
+    if contract.inquiries or len(contract.actions) != 1 or contract.addressed_response_requested or contract.time_advance \
             or contract.pending_player_choice or contract.named_absent_people \
             or contract.identity_reveal_requested or contract.world_state_question \
             or contract.spoken_contributions or contract.spoken_identity_evidence \
@@ -802,6 +836,8 @@ class PlayerIntentInterpreter:
             draft.pending_player_choice = delegated[0]
         kept = [index for index, a in enumerate(draft.actions) if a.contribution_kind == "world_action"]
         remap = {old: new for new, old in enumerate(kept)}
+        for inquiry in draft.inquiries:
+            inquiry.action_index = remap.get(inquiry.action_index)
         draft.actions = [draft.actions[index] for index in kept]
         for action in draft.actions:
             if action.return_to_action_index is not None:

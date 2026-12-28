@@ -93,6 +93,7 @@ class TurnOutcomeMaterializer:
         states = await load_item_states(self._session, authority.campaign_id)
         authority.item_states = states
         authority.item_states_loaded = True
+        authority.bind_information()
         authority.unavailable_item_names = []  # legacy snapshots only
         return delta
 

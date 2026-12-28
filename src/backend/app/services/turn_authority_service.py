@@ -386,6 +386,7 @@ class TurnAuthorityService:
                     if not (plan.world_move and plan.world_move != world_move and value == plan.world_move.outcome)
                 ] if plan else []
             ),
+            information_results=list(plan.information_results) if plan else [],
             character_beats=(list(plan.character_beats) if plan else []),
             addressed_response=(
                 planned_response.model_copy(deep=True)

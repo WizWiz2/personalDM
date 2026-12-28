@@ -20,6 +20,7 @@ from pydantic import (
 from pydantic_core import PydanticOmit
 
 from app.services.llm_usage_tracker import record_decision
+from app.models.turn_information import Answer, InformationResult, Inquiry
 from app.models.addressed_response import AddressedResponse, RequestOutcome
 from app.models.game_master import InitiativePolicy
 from app.models.item_state import (
@@ -77,6 +78,14 @@ from app.services.turn_authority_resolvers import (
 from app.services.turn_performance import reason_scope
 from app.services.turn_planner import TurnPlanningError
 
+_INQUIRY_PROMPT = """\nFor inquiries fill answers.Q0, Q1, ... in order. Keep observable outcomes consistent with them.
+Each answered detail must give the value learned, not "the witness answered" or "checked".
+If unavailable give a specific reason. For registered documents copy the exact requested extract.
+Witnesses may err, lie or refuse. Attribute their claims only to the addressed speaker.
+Neither testimony nor text read from a document is evidence for established_facts.
+On these turns any independent fact must cite its own physical action index in requires.
+"""
+
 _OUTCOME_PROMPT = """[FROZEN INTENT OUTCOME RESOLVER]
 Resolve only external results of the immutable PLAYER INTENT CONTRACT. Return TurnOutcomeDecisionDraft
 with concise Russian strings. No dice, checks, protagonist emotions, extra acts or postponed outcomes.
@@ -94,7 +103,7 @@ blocked needs a concrete blocking_reason AND blocking_evidence_ref: select the E
 line establishing that obstacle or NPC refusal motive. Do not copy/paraphrase a quote or invent one.
 An observation may newly find evidence absent/inaccessible; describe that finding without a source ID.
 Ordinary inspection succeeds as inspection even when it discovers nothing. Lack of information is
-not inability to ask a question. What characters say belongs to the narrator, not to acts.
+not inability to ask a question. The narrator owns the wording of spoken lines.
 Undefined is not established absence: when an accessible, already registered document is opened
 or read, resolve its previously unspecified content NOW as a concrete discovery in that action's
 observable_outcome. Preserve all established text, author, addressee and other constraints. A blank,
@@ -131,7 +140,7 @@ player-only cast you may introduce a grounded local person (never an absent know
 nobody is also a valid result. Anyone who appears must be typed in npc_introductions.
 
 For actions=[] supply at least one short concrete external result in observable_consequences.
-Never write NPC lines or answers: what present characters say is left to the narrator.
+Decide the substance of the reply. Leave the exact dialogue to the narrator.
 For response_speaker_name select an exact offered designation, "newcomer" for a single typed
 introduction who responds, or null when nobody can be bound. Do not supply an unlisted title. Every newly encountered person must be in
 npc_introductions. response_after_action_index is the prerequisite action index if reaching the
@@ -385,6 +394,7 @@ def is_pure_ordinary_travel(contract: PlayerIntentContract) -> bool:
     """
     if (
         not contract.actions
+        or contract.inquiries
         or contract.addressed_response_requested
         or contract.pending_player_choice
         or any(action.action_type != "movement" for action in contract.actions)
@@ -659,6 +669,7 @@ def _bound_relationship_changes(
 def _outcome_wire_model(
     action_count: int,
     *,
+    inquiries: tuple[Inquiry, ...] = (),
     allow_choice: bool = True,
     evidence: str | None = None,
     ordinary_movement_destinations: dict[int, str] | None = None,
@@ -1063,6 +1074,7 @@ def _outcome_wire_model(
         model_config = ConfigDict(extra="ignore", json_schema_extra={
             # Absent people and places are decided every turn (explicit [] allowed), never skipped by omission.
             "required": ["action_outcomes", "npc_introductions", "absent_people", "place_introductions", "npc_item_handoffs", "player_item_handoffs", "item_revelations", "item_introductions", "item_property_changes",
+                         *(["answers"] if inquiries else []),
                          *(["thread_reviews"] if thread_sources else []),
                          *(["world_move"] if world_required and world_move_type is not type(None) else [])],
         })
@@ -1247,6 +1259,12 @@ def _outcome_wire_model(
             observable_consequences: list[str] = Field(min_length=1, max_length=4)
 
         result_model = ResponsiveTurnOutcomeDecisionDraft
+    if inquiries:
+        answers = create_model("InquiryAnswers", __config__=ConfigDict(extra="forbid"), **{
+            f"Q{i}": (Answer, Field(description=f"{q.source} · {q.question}"))
+            for i, q in enumerate(inquiries)
+        })
+        result_model = create_model("ResolvedInquiries", __base__=result_model, answers=(answers, ...))
     result_model.__name__ = "TurnOutcomeDecisionDraft"
     return result_model
 
@@ -1709,6 +1727,7 @@ class TurnOutcomeResolver:
                                    if action.subject_item_id is not None},
                 required_effects={index: action.expected_effect for index, action in enumerate(contract.actions)
                                   if action.expected_effect != "ordinary"},
+                inquiries=tuple(contract.inquiries),
                 required_artifact_counts=contract.required_artifact_counts(),
                 allow_choice=bool(contract.pending_player_choice),
                 evidence=authoritative_context,
@@ -1791,6 +1810,7 @@ class TurnOutcomeResolver:
                         ChatMessage(
                             role="system",
                             content=_OUTCOME_PROMPT
+                            + (_INQUIRY_PROMPT if contract.inquiries else "")
                             + "\n\n[OUTPUT JSON SCHEMA]\n"
                             + model_schema_json(response_model),
                         ),
@@ -1839,7 +1859,7 @@ class TurnOutcomeResolver:
                             ),
                         ),
                     ],
-                    max_tokens=1200 + 100 * len(threads),
+                    max_tokens=1200 + 100 * len(threads) + 80 * len(contract.inquiries),
                     temperature=0.0,
                     response_model=response_model,
                 )
@@ -1874,6 +1894,15 @@ class TurnOutcomeResolver:
             if (contract.addressed_character_id and existing_addressee
                     and decision.addressed_response is not None):
                 decision.addressed_response.speaker_id = contract.addressed_character_id
+            for index, inquiry in enumerate(contract.inquiries):
+                answer = getattr(draft.answers, f"Q{index}")
+                source = inquiry.action_index
+                action = contract.actions[source] if source is not None and source < len(contract.actions) else None
+                item = action.subject_item_id if action and inquiry.source == "document" else None
+                decision.information_results.append(InformationResult(
+                    **inquiry.model_dump(), **answer.model_dump(), item_id=item,
+                    speaker_id=contract.addressed_character_id if inquiry.source == "witness" else None,
+                ))
             request = draft.request_outcome
             if request is None and request_speaker_id and len(contract.actions) == 1:
                 action = contract.actions[0]
@@ -1912,8 +1941,15 @@ class TurnOutcomeResolver:
                 ) for key, review in reviews.items()
                   if review["status"] in {"resolved", "superseded"}
                   and not threads[key].get("deadline_id") and not threads[key].get("due_phase")]
+            claims = draft.established_facts
+            if any(q.source in {"document", "witness"} for q in contract.inquiries):
+                # A report alone cannot create a fluent. Execution still checks all cited dependencies.
+                readings = {q.action_index for q in contract.inquiries if q.source == "document"}
+                independent = {i for i, act in enumerate(contract.actions)
+                               if i not in readings and act.expected_effect != "item_read"}
+                claims = [claim for claim in claims if independent.intersection(claim.requires or ())]
             decision.established_facts = _bound_fact_claims(
-                draft.established_facts, fact_slots or {}, {**(known_places or {}), **(known_cast or {})})
+                claims, fact_slots or {}, {**(known_places or {}), **(known_cast or {})})
             decision = self._normalize_temporary_identities(decision)
             met = [npc.local_ref for npc in decision.npc_introductions if not npc.sent_for and npc.local_ref]
             local_refs = {ref for ref in met if met.count(ref) == 1}

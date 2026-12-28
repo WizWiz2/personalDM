@@ -5,6 +5,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from app.models.turn_information import InformationResult
 from app.models.addressed_response import AddressedResponse
 from app.models.game_master import WorldMoveKind
 from app.models.item_state import ItemStateSnapshot
@@ -279,6 +280,7 @@ class TurnAuthority(BaseModel):
     resolution: str = "conversation"
     identity_reveal_requested: bool = False
     addressed_response: AddressedResponse | None = None
+    information_results: list[InformationResult] = Field(default_factory=list)
     # Typed grant, the single source of NPC response: this cast member owns the beat.
     beat_owner_id: UUID | None = None
     beat_owner_name: str | None = None
@@ -434,6 +436,41 @@ class TurnAuthority(BaseModel):
         self.established_facts = list(filter(supported, self.established_facts))
         self.relationship_changes = list(filter(supported, self.relationship_changes))
 
+    def bind_information(self) -> None:
+        """Resolve provenance only after execution, including new NPC IDs and late receipts."""
+        if not self.information_results:
+            return
+        steps = (self.action_sequence or {}).get("steps", [])
+        _, completed = self.action_coverage(steps)
+        response = self.addressed_response
+        contents = {item.item_id: item.revealed_content for item in self.item_states}
+
+        def bind(result: InformationResult) -> InformationResult:
+            if result.source == "witness":
+                if (not response or not response.speaker_id or response.speaker_id != self.beat_owner_id
+                        or (result.speaker_id and result.speaker_id != response.speaker_id)
+                        or (response.after_action_index is not None and response.after_action_index not in completed)):
+                    return result.unavailable("Получить ответ от собеседника не удалось.")
+                return result.model_copy(update={"speaker_id": response.speaker_id,
+                                                 "speaker_name": response.speaker_name})
+            if result.source == "state":
+                return result
+            if result.action_index not in completed:
+                return result.unavailable("Проверку не удалось завершить.")
+            if result.item_id and result.status == "answered":
+                content = contents.get(result.item_id)
+                if not content:
+                    return result.unavailable("Содержание документа недоступно.")
+                # The disclosure owns the text. A short extract is valid only verbatim.
+                if result.detail not in content:
+                    return result.model_copy(update={"detail": content})
+            return result
+
+        self.information_results = [bind(result) for result in self.information_results]
+
+    def information_lines(self) -> list[str]:
+        return [result.line() for result in self.information_results]
+
     def outcome_preview(self) -> list[str]:
         """What the player may know before the prose: executed results and observable consequences."""
         lines = [step["outcome"] for step in self.executed_steps() if step["outcome"]]
@@ -444,7 +481,7 @@ class TurnAuthority(BaseModel):
             outcome = " ".join(move.outcome.split())
             if outcome not in preview:
                 preview.append(outcome)
-        return preview
+        return [*preview, *self.information_lines()]
 
     def executed_steps(self) -> list[dict]:
         """Public view of what the executor did: the only step results prose must not overwrite."""
@@ -514,6 +551,8 @@ class TurnAuthority(BaseModel):
     def validator_payload(self) -> dict:
         """Typed facts the four bans are judged against, and nothing else."""
         return {
+            **({"information_results": [r.model_dump(mode="json") for r in self.information_results]}
+               if self.information_results else {}),
             "player_character": self.player_character_name,
             "player_input": self.player_input,
             "present_characters": self.present_character_names,

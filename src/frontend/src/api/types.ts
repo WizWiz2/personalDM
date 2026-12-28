@@ -66,6 +66,7 @@ export interface Turn {
   acting_character_id: UUID | null
   role: 'user' | 'assistant' | 'system' | 'meta_user' | 'meta_assistant' | string
   content: string
+  information?: string[]
   parent_turn_id: UUID | null
   status: string
   model_name: string | null

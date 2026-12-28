@@ -2,7 +2,9 @@ from datetime import datetime
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, computed_field, model_validator
+from pydantic import AliasPath, BaseModel, ConfigDict, Field, computed_field, model_validator
+
+from app.models.turn_information import InformationResult
 
 
 TurnRole = Literal[
@@ -52,6 +54,12 @@ class TurnCreate(BaseModel):
         return self
 
 
+class _PublicSnapshot(BaseModel):
+    findings: list[InformationResult] = Field(
+        default_factory=list, validation_alias=AliasPath("turn_authority", "information_results"),
+    )
+
+
 class TurnRead(BaseModel):
     id: UUID
     campaign_id: UUID
@@ -69,6 +77,20 @@ class TurnRead(BaseModel):
     # distinguish TurnAuthority-managed turns from legacy prose-only turns. Keep it off public
     # serialization while still preserving it when TurnRepository materializes a DB row.
     context_snapshot: str | dict | None = Field(default=None, exclude=True)
+
+    @computed_field
+    @property
+    def information(self) -> list[str]:
+        """Project only the same findings shown at preparation, never the internal trace."""
+        data = self.context_snapshot
+        if self.role != "assistant" or self.status != "active" or not data:
+            return []
+        try:
+            snapshot = (_PublicSnapshot.model_validate_json(data) if isinstance(data, str)
+                        else _PublicSnapshot.model_validate(data))
+        except ValueError:
+            return []  # Legacy snapshots can predate structured authority.
+        return [r.line() for r in snapshot.findings]
 
     @computed_field
     @property

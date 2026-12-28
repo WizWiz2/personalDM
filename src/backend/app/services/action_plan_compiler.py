@@ -153,6 +153,7 @@ class ActionPlanCompiler:
         """
         if (
             not contract.actions
+            or contract.inquiries
             or contract.addressed_response_requested
             or contract.pending_player_choice
             or any(action.action_type != "movement" for action in contract.actions)
@@ -910,6 +911,7 @@ class ActionPlanCompiler:
             observable_consequences=[] if downgraded else decision.observable_consequences,
             character_beats=decision.character_beats,
             addressed_response=decision.addressed_response,
+            information_results=decision.information_results,
             narration_guidance=decision.narration_guidance,
         )
         if plan.scene_transition.sequence_payload is not None:

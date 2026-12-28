@@ -144,7 +144,9 @@ class TurnSaga:
             "outside the player scene; keep absent actors offscreen and do not "
             "pretend the player witnessed their arrival. All other unsanctioned "
             "people, item custody changes and physical movements remain forbidden. "
-            "Everything else in the facts "
+            + ("Render information_results concretely. Preserve unavailable answers and attribute witness "
+               "claims or document contents to their sources. " if authority.information_results else "")
+            + "Everything else in the facts "
             "is optional context.\n\n"
             "Render the immediate result as natural Russian literary prose in narrative_person, also "
             "remembering that the item and location snapshots are AFTER execution. Narrate each "

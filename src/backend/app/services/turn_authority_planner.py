@@ -8,6 +8,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, computed_field, model_validator
 
 from app.config import settings
+from app.models.turn_information import InformationResult
 from app.models.addressed_response import AddressedResponse
 from app.models.turn import ChatMessage
 from app.models.turn_authority import (
@@ -136,6 +137,7 @@ class CoordinatedTurnPlan(TurnPlan):
     reviewed_deadlines: list[PlannedWorldMove] = Field(default_factory=list, max_length=4)
     addressed_response_requested: bool = False
     addressed_response: AddressedResponse | None = None
+    information_results: list[InformationResult] = Field(default_factory=list)
     personal_name_revealed: bool = False
     identity_reveal_requested: bool = False
     response_ownership_reason: str | None = Field(default=None, max_length=500)

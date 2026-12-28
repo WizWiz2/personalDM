@@ -5,6 +5,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from app.models.turn_information import InformationResult, Inquiry
 from app.models.addressed_response import AddressedResponse
 from app.models.item_state import (
     ItemContentRevelation,
@@ -144,6 +145,7 @@ class PlayerIntentContract(BaseModel):
 
     summary: str = Field(min_length=2, max_length=500)
     spoken_identity_evidence: str | None = Field(default=None, max_length=500)
+    inquiries: list[Inquiry] = Field(default_factory=list, max_length=12)
     spoken_contributions: list[str] = Field(default_factory=list, max_length=8)
     actions: list[PlayerActionIntent] = Field(default_factory=list, max_length=8)
 
@@ -341,6 +343,7 @@ class TurnOutcomeDecision(BaseModel):
     observable_consequences: list[str] = Field(default_factory=list, max_length=4)
     character_beats: list[str] = Field(default_factory=list, max_length=6)
     addressed_response: AddressedResponse | None = None
+    information_results: list[InformationResult] = Field(default_factory=list)
     narration_guidance: list[str] = Field(default_factory=list, max_length=6)
     dramatic_mode: DramaticMode = "calm"
     allow_new_complication: bool = False

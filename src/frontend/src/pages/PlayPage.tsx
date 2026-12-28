@@ -540,6 +540,11 @@ export function PlayPage() {
               return <article key={turn.id} className={`turn ${player ? 'player' : 'dm'} ${meta ? 'meta' : ''} ${failed ? 'failed' : ''}`}>
                 <div className="turn-label">{label}{failed ? ' · не обработано' : ''}</div>
                 <div>{meta && player ? turn.content.replace(/^\s*\/(DM|OOC)\s*/i, '') : turn.content}</div>
+                {!!turn.information?.length && (
+                  <ul className="turn-outcome-preview" aria-label="Полученные сведения">
+                    {turn.information.map((line, index) => <li key={index}>{line}</li>)}
+                  </ul>
+                )}
                 {showMasterUndo && <button type="button" className="btn primary turn-undo" onClick={() => void undo()}><Icons.undo />Откатить последний ход мастера</button>}
               </article>
             })}

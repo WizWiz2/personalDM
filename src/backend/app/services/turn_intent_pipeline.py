@@ -426,7 +426,7 @@ class TurnIntentPlanningPipeline:
         # Without an authored action there is no result for a second model
         # to invent. The compiler forwards the pending choice to narration.
         if contract.pending_player_choice and not (
-            contract.actions or contract.spoken_contributions or contract.spoken_identity_evidence
+            contract.inquiries or contract.actions or contract.spoken_contributions or contract.spoken_identity_evidence
             or contract.addressed_response_requested or contract.addressed_character_name
             or contract.npc_request_addressee_id or contract.named_absent_people
             or contract.identity_reveal_requested or contract.world_state_question
@@ -435,7 +435,7 @@ class TurnIntentPlanningPipeline:
         ):
             decision = TurnOutcomeDecision(resolution="uncertain")
             outcome_owner = "pending_choice"
-        if (beat and contract.addressed_response_requested and contract.addressed_character_name
+        if (beat and not contract.inquiries and contract.addressed_response_requested and contract.addressed_character_name
                 and not (contract.actions or contract.time_advance or contract.pending_player_choice
                          or contract.named_absent_people or contract.identity_reveal_requested
                          or contract.world_state_question or contract.npc_request_addressee_id or world_due
