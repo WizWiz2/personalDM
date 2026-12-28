@@ -1788,6 +1788,7 @@ class TurnOutcomeResolver:
                     newcomer = draft.world_move.newcomer
                 move = PlannedWorldMove(
                     kind=draft.world_move.kind, source=thread["source"], outcome=draft.world_move.outcome,
+                    thread_id=thread.get("te2_thread_id"),
                     actor_id=thread.get("actor_id"), due_phase=draft.world_move.due_phase,
                     destination_location_id=(draft.world_move.destination_location_id
                                              if draft.world_move.kind == "npc_move" else None),

@@ -93,6 +93,7 @@ class PlannedWorldMove(BaseModel):
     # NPC autonomous action must be grounded in one persisted CharacterGoal.
     actor_id: UUID | None = None
     destination_location_id: UUID | None = None  # NPC movement: exactly one known graph hop
+    thread_id: UUID | None = None  # durable TE2 ID, never the request-local selector
     deadline_id: UUID | None = None
     # Explicit clock phase for a scheduled deadline. Non-deadline beats leave it null.
     due_phase: Literal["dawn", "morning", "day", "evening", "night"] | None = None

@@ -134,7 +134,9 @@ class TurnAuthorityService:
                 matches = [
                     source for source in await momentum.threads(campaign_id, effective_scene_id)
                     if not source.get("deadline_id")
-                    and source["source"].casefold().strip() == candidate.source.casefold().strip()
+                    and (source.get("te2_thread_id") == str(candidate.thread_id)
+                         if candidate.thread_id else
+                         source["source"].casefold().strip() == candidate.source.casefold().strip())
                     and str(source["actor_id"] or "") == str(candidate.actor_id or "")
                 ]
             # Only an NPC kind acts through the thread's actor; other kinds move nobody.
