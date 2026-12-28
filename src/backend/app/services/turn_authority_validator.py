@@ -73,13 +73,23 @@ def findings_model(authority: TurnAuthority, candidate_text: str) -> type[BaseMo
         sentence=(Literal[sentences], ...),
         contradicts=(Literal[refs] if refs else str, ...),
     )
+    motion = Literal[sentences]
+    local = tuple(f"A{i}" for i, step in enumerate(authority.executed_steps()) if step.get("within_location_id"))
+    if local and authority.player_character_id:
+        motion = motion | create_model(
+            "LocalMotion", __config__=ConfigDict(extra="forbid"),
+            sentence=(Literal[sentences], ...), actor_id=(Literal[str(authority.player_character_id)], ...),
+            within_step=(Literal[local], Field(description=(
+                "Executed step for the hero moving WITHIN this location. For any other actor "
+                "or a different location report the bare sentence anchor."))),
+        )
     return create_model(
         "NarrationFindings", __base__=NarrationFindings,
         violations=(list[found], Field(default_factory=list, max_length=12)),
         canon_conflicts=(list[conflict], Field(default_factory=list, max_length=12 if refs else 0)),
         non_story_sentences=(list[Literal[sentences]], Field(default_factory=list, max_length=12)),
         **({
-            "location_change_claims": (list[Literal[sentences]], Field(default_factory=list, max_length=12)),
+            "location_change_claims": (list[motion], Field(default_factory=list, max_length=12)),
         } if not authority.has_location_change_authority() else {}),
         names_given=(list[naming], Field(default_factory=list, max_length=4, description=(
             "Each personal name the candidate gives a cast member here (self-introduction or "
@@ -106,7 +116,7 @@ def _expand(data: dict, candidate: str, authority: TurnAuthority) -> list[Narrat
     return [
         NarrationViolation(violation_type="invalid_movement", evidence=sentences[anchor],
                            correction=_CORRECTION["invalid_movement"])
-        for anchor in dict.fromkeys(movement_claims or [])
+        for anchor in dict.fromkeys(c for c in movement_claims or [] if isinstance(c, str))
         if anchor not in reported_movement
     ] + [
         NarrationViolation(violation_type=item["violation_type"], evidence=sentences[item["sentence"]],
@@ -210,7 +220,9 @@ The typed facts define positions, custody and movement. Report ONLY these bans:
 4. invalid_movement: a character arrives, departs or changes locations without a corresponding
    typed transition or authorized arrival. Movement within the current place is allowed.
    When location_change_claims is in the schema, extract the S anchors where the prose
-   depicts an actual change of physical location in this turn. A decision to do it, an offer,
+   depicts an actual change of physical location in this turn. Use LocalMotion for the hero
+   following a within_location_id step, never for a different place or another person.
+   A decision to move, an offer,
    instructions, a gesture toward an exit, a quoted claim, and movement within the current
    place are not changes of location. Record claims independently of your violations list.
 

@@ -134,7 +134,7 @@ class NarrationPublicationGuard:
             return None
         frame = authority.repair_payload()
         for step in frame["executed_steps"]:
-            if step["status"] == "completed":
+            if step["status"] == "completed" and not step.get("within_location_id"):
                 step.pop("outcome", None)
         if "request_outcome" in frame:
             frame["request_outcome"].pop("consequences", None)

@@ -458,10 +458,14 @@ class TurnAuthority(BaseModel):
                 if step.get("status") == "blocked"
                 else " ".join(str(step.get("observable_outcome") or "").split())
             )
+            origin = step.get("source_location_id")
+            local = (step.get("action_type") == "local_movement" and step["status"] == "completed"
+                     and origin and origin == step.get("target_location_id"))
             result.append(
                 {
                     "action_type": step.get("action_type"),
                     "status": step.get("status"),
+                    **({"within_location_id": origin} if local else {}),
                     "outcome": outcome or None,
                     "item_property_changes": step.get("item_property_changes") or [],
                     "step_index": step.get("step_index"),

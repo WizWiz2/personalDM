@@ -108,7 +108,7 @@ async def test_same_place_is_a_local_step_and_new_inside_is_a_child_place():
     here = PlayerIntentContract(summary="Подхожу к стойке.", actions=[_move("Весьегонск", ROOM)])
     assert await compiler.resolve_known_travel(CAMPAIGN, here) is None
     plan = await compiler.compile(CAMPAIGN, here, TurnOutcomeDecision(action_outcomes=[_success(0)]))
-    assert plan.action_sequence.steps[0].action_type == "interaction"
+    assert plan.action_sequence.steps[0].action_type == "local_movement"
     assert not plan.action_sequence.steps[0].transition.required
     # Live T3a / B9 T5: «иду в трактир у торговой площади» is a new place in the town (new_in:<town>).
     inn = PlayerActionIntent(

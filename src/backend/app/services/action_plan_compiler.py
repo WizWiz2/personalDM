@@ -312,12 +312,11 @@ class ActionPlanCompiler:
             )
         target = by_id.get(action.destination_location_id)
         if target is not None and target.id == location_id and pending is None:
-            # The same place: a step inside it, not a trip.
-            step = self._compile_nonmovement(action.model_copy(update={
-                "action_type": "interaction", "destination_location": None,
-                "destination_location_id": None, "requested_companions": [],
-            }), outcome)
-            return step, cursor, False
+            # Retain the spatial act for narration without issuing a transition or moving companions.
+            return ActionStepPlan(
+                action_type="local_movement", intent=action.intent, resolution=outcome.resolution,
+                safe_mundane=outcome.safe_mundane, observable_outcome=outcome.observable_outcome,
+            ), cursor, False
         if target is not None:
             # A place created earlier this turn is joined only to its origin, the cursor.
             blocker = await self._route_blocker(campaign_id, location_id, target.id,
@@ -614,7 +613,8 @@ class ActionPlanCompiler:
                 # cursor at its prior place, so the frozen tail stays structurally valid even though
                 # the executor will later record it as skipped.
                 if step.resolution == "auto_success":
-                    step.transition.carry_participants = list(outcome.carry_participants)
+                    if step.transition.required:
+                        step.transition.carry_participants = list(outcome.carry_participants)
                     cursor = next_cursor
                 if discovery and step.resolution == "auto_success":
                     discovery_steps.append(index)

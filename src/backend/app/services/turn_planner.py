@@ -75,6 +75,7 @@ class ActionStepPlan(BaseModel):
     action_type: Literal[
         "service",
         "movement",
+        "local_movement",
         "rest",
         "wait",
         "interaction",
@@ -153,6 +154,8 @@ class ActionStepPlan(BaseModel):
             raise ValueError("auto_success steps cannot have a blocking_reason")
         if self.resolution == "blocked" and not self.blocking_reason:
             raise ValueError("blocked steps need a blocking_reason")
+        if self.action_type == "local_movement" and self.transition.transition_type == "location_transition":
+            raise ValueError("Local movement cannot change location")
         if self.action_type == "inventory" and self.resolution == "auto_success":
             if self.item_id is None or self.inventory_operation is None:
                 raise ValueError(
