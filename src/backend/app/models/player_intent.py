@@ -141,6 +141,15 @@ class PlayerActionIntent(BaseModel):
         return self
 
 
+class RelationshipClaim(BaseModel):
+    """A player's assertion, never itself evidence of a change."""
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    kind: Literal["recognize", "settle"]
+    counterparty_id: UUID | None = None
+    evidence: str = Field(min_length=1, max_length=300)
+
+
 class PlayerIntentContract(BaseModel):
     """Frozen semantic authority extracted from exactly one human turn."""
 
@@ -149,6 +158,7 @@ class PlayerIntentContract(BaseModel):
     summary: str = Field(min_length=2, max_length=500)
     spoken_identity_evidence: str | None = Field(default=None, max_length=500)
     inquiries: list[Inquiry] = Field(default_factory=list, max_length=12)
+    relationship_claims: list[RelationshipClaim] = Field(default_factory=list, max_length=4)
     spoken_contributions: list[str] = Field(default_factory=list, max_length=8)
     actions: list[PlayerActionIntent] = Field(default_factory=list, max_length=8)
 

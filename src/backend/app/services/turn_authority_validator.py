@@ -241,10 +241,12 @@ The typed facts define positions, custody and movement. Report ONLY these bans:
    MENTIONING someone who is not here is allowed: names in dialogue, memories, rumours, elsewhere.
    Set known_absent_name to the exact known_absent_characters entry when it is one, else null.
 2. canon_conflict: prose denies or overwrites a canon entry (F facts, N notes, E facts this turn
-   establishes), scene_time, revealed document content, the result of an executed step (a completed
+   establishes, B relationship decisions), scene_time, revealed document content, the result of an executed step (a completed
    step happened, a blocked step did not), or an item's recorded position or custody. Report each in
-   canon_conflicts with the S anchor and the ref it contradicts (F/N/E, A step, I item, scene_time,
+   canon_conflicts with the S anchor and the ref it contradicts (F/N/E/B, A step, I item, scene_time,
    request_outcome). What no ref states is not a conflict: new detail is allowed.
+   B decisions alone settle relationship claims. A payment step shows a transfer only. Quoting an
+   unconfirmed claim is allowed; presenting it as established or settled contradicts its B decision.
    Where a character is comes only from the typed positions and transitions. A step's text never
    moves anyone: prose that keeps a character where the typed positions put them never
    contradicts an A step.

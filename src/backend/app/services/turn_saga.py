@@ -147,6 +147,8 @@ class TurnSaga:
             + ("Render information_results concretely. Preserve unavailable answers and attribute witness "
                "claims or document contents to their sources. Render before_departure replies before the trip "
                "without bringing the speaker along. " if authority.information_results else "")
+            + ("B entries decide relationship claims. Separate the physical transfer from settlement. "
+               "Unconfirmed claims are only the speaker's words. " if authority.relationship_claims else "")
             + "Everything else in the facts "
             "is optional context.\n\n"
             "Render the immediate result as natural Russian literary prose in narrative_person, also "

@@ -13,7 +13,7 @@ from pydantic.json_schema import SkipJsonSchema
 from app.config import settings
 from app.models.turn_information import Inquiry
 from app.models.item_state import RequestedInventoryAction
-from app.models.player_intent import DayPart, IntentActionType, PlayerIntentContract
+from app.models.player_intent import DayPart, IntentActionType, PlayerIntentContract, RelationshipClaim
 from app.models.turn import ChatMessage
 from app.models.turn_authority import LocalNpcRef
 from app.providers.llm_provider import LLMProvider, LLMProviderError
@@ -37,6 +37,10 @@ _INTENT_PROMPT = """[PLAYER INTENT INTERPRETER]
 Freeze only the human's voluntary contribution, in Russian. Return PlayerIntentContractDraft.
 Never decide feasibility, outcomes, NPC reactions, routes, emotions or next player choices.
 summary is a short paraphrase (at most 500 characters); actions is required, ordered, maximum 8.
+
+relationship_claims: for each bond or debt of the hero explicitly claimed or sought, give
+a short verbatim evidence span and recognize (establish/acknowledge) or settle (reduce/end).
+Set counterparty_id to the present other party when known. A transfer alone, future errand or general conversation is not such a claim. Otherwise [].
 
 inquiries: one short question per distinct piece of information sought, even alongside actions.
 Use witness for addressed factual questions, state for questions to the narrator (both action_index=null).
@@ -203,6 +207,7 @@ class PlayerIntentContractDraft(BaseModel):
     spoken_identity_evidence: str | None = Field(default=None, max_length=500)
     _speech_before_travel: bool = PrivateAttr(default=False)
     inquiries: list[Inquiry] = Field(default_factory=list, max_length=12)
+    relationship_claims: list[RelationshipClaim] = Field(default_factory=list, max_length=4)
     spoken_contributions: list[str] = Field(default_factory=list, max_length=8)
     actions: list[PlayerActionIntentDraft] = Field(max_length=8)
     addressed_response_requested: bool = False
@@ -330,7 +335,7 @@ class _IntentWire(PlayerIntentContractDraft):
         json_schema_extra={
             "additionalProperties": False,
             "required": [
-                "summary", "actions", "inquiries", "protected_player_decisions",
+                "summary", "actions", "inquiries", "relationship_claims", "protected_player_decisions",
                 "addressed_response_requested", "addressed_character_name",
                 "identity_reveal_requested", "information_request_only", "world_state_question",
                 "time_advance",
@@ -487,7 +492,11 @@ def _intent_wire_model(context_messages: list[ChatMessage], references: dict[str
         BeforeValidator(lambda value: str(value) if str(value) in recipients else None),
     ]
 
+    claim_model = create_model("PresentBondClaim", __base__=RelationshipClaim,
+                               counterparty_id=(request_addressee, None))
+
     class ReferencedIntentWire(_IntentWire):
+        relationship_claims: list[claim_model] = Field(default_factory=list, max_length=4)
         actions: list[action_model] = Field(max_length=8)
         npc_request_addressee_id: request_addressee = None
         # Present people are a choice; a not-yet-registered designation stays free text.
@@ -705,6 +714,7 @@ def normalize_intent_draft(
         {
             "summary": summary,
             "inquiries": _inquiries(draft, actions),
+            "relationship_claims": [claim for claim in draft.relationship_claims if claim.evidence in player_input],
             "speech_before_travel": draft._speech_before_travel,
             "spoken_contributions": [text for text in draft.spoken_contributions if text and text in player_input],
             "spoken_identity_evidence": (
@@ -760,7 +770,7 @@ _MUNDANE_PROMPT = (
 
 def is_mundane_contract(contract: PlayerIntentContract) -> bool:
     """Exactly one ordinary own act with no item, person, place, time, choice or question in it."""
-    if contract.inquiries or len(contract.actions) != 1 or contract.addressed_response_requested or contract.time_advance \
+    if contract.relationship_claims or contract.inquiries or len(contract.actions) != 1 or contract.addressed_response_requested or contract.time_advance \
             or contract.pending_player_choice or contract.named_absent_people \
             or contract.identity_reveal_requested or contract.world_state_question \
             or contract.spoken_contributions or contract.spoken_identity_evidence \

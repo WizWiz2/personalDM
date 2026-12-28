@@ -31,6 +31,7 @@ from app.models.item_state import (
 )
 from app.models.player_intent import (
     ActionOutcomeDecision,
+    RelationshipClaim,
     ActionResolution,
     DestinationProfilePatch,
     DestinationProfilePatchSet,
@@ -64,6 +65,7 @@ from app.services.name_identity_contract import (
 )
 from app.services.planning_context import (
     action_reference_catalog,
+    controlled_id as controlled_character_id,
     item_reference_states,
     outcome_reference_context,
 )
@@ -396,7 +398,7 @@ def is_pure_ordinary_travel(contract: PlayerIntentContract) -> bool:
     """
     if (
         not contract.actions
-        or contract.inquiries
+        or contract.inquiries or contract.relationship_claims
         or contract.addressed_response_requested
         or contract.pending_player_choice
         or any(action.action_type != "movement" for action in contract.actions)
@@ -635,16 +637,42 @@ def _bound_fact_claims(
     return claims
 
 
+def _claim_parties(hero_id: str | None, claim: RelationshipClaim) -> set[str]:
+    return {str(ref) for ref in (hero_id, claim.counterparty_id) if ref}
+
+
+def _reviewed_changes(reviews: BaseModel, contract: PlayerIntentContract,
+                      hero_id: str | None, relations: dict[str, dict]):
+    """Keep nullable slots in order. Only independent pairs may use the remaining budget."""
+    changes = []
+    reserved = []
+    for index, claim in enumerate(contract.relationship_claims):
+        change = getattr(reviews, f"B{index}")
+        reserved.append(_claim_parties(hero_id, claim))
+        if change and claim.kind == "settle" and contract.actions and not change.requires:
+            change = change.model_copy(update={"requires": None})
+        changes.append(change)
+    for change in getattr(reviews, "other", []):
+        row = relations.get(change.ref)
+        pair = {row["subject_id"], row["object_id"]} if row else {change.subject, change.object}
+        if not any(parties <= pair for parties in reserved):
+            changes.append(change)
+    return changes
+
+
 def _bound_relationship_changes(
-    drafts: list[RelationshipChangeDraft], relations: dict[str, dict], cast: set[str],
-    local_refs: set[str] | None = None,
+    drafts: list[RelationshipChangeDraft | None], relations: dict[str, dict], cast: set[str],
+    local_refs: set[str] | None = None, claim_count: int = 0,
 ) -> list[RelationshipChange]:
     """A new relationship between two distinct IDs (at most one local reference);
     a revision/end of one current row, once."""
     changes, touched = [], set()
     local_refs = local_refs or set()
     sides = cast | local_refs
-    for draft in drafts:
+    for index, draft in enumerate(drafts):
+        if draft is None:
+            continue
+        claim_index = index if index < claim_count else None
         if draft.op == "new":
             if draft.subject not in sides or draft.object not in sides or draft.subject == draft.object:
                 continue
@@ -654,7 +682,7 @@ def _bound_relationship_changes(
             bound = {side: None if value in pending else UUID(value)
                      for side, value in (("subject_id", draft.subject), ("object_id", draft.object))}
             changes.append(RelationshipChange(
-                op="new", requires=draft.requires, **bound, newcomer_ref=next(iter(pending), None),
+                op="new", claim_index=claim_index, requires=draft.requires, **bound, newcomer_ref=next(iter(pending), None),
                 relation_type=_compact(draft.relation_type), description=_compact(draft.description)))
             continue
         row = relations.get(draft.ref)
@@ -662,7 +690,8 @@ def _bound_relationship_changes(
             continue
         touched.add(draft.ref)
         changes.append(RelationshipChange(
-            op=draft.op, requires=draft.requires, relationship_id=UUID(row["id"]), subject_id=UUID(row["subject_id"]),
+            op=draft.op, claim_index=claim_index, requires=draft.requires,
+            relationship_id=UUID(row["id"]), subject_id=UUID(row["subject_id"]),
             object_id=UUID(row["object_id"]), relation_type=row["relation_type"],
             description=_compact(draft.description) if draft.op == "revise" else row["description"]))
     return changes
@@ -672,6 +701,7 @@ def _outcome_wire_model(
     action_count: int,
     *,
     inquiries: tuple[Inquiry, ...] = (),
+    relationship_claims: tuple[RelationshipClaim, ...] = (),
     allow_choice: bool = True,
     evidence: str | None = None,
     ordinary_movement_destinations: dict[int, str] | None = None,
@@ -1088,6 +1118,7 @@ def _outcome_wire_model(
             # Absent people and places are decided every turn (explicit [] allowed), never skipped by omission.
             "required": ["action_outcomes", "npc_introductions", "absent_people", "place_introductions", "npc_item_handoffs", "player_item_handoffs", "item_revelations", "item_introductions", "item_property_changes",
                          *(["answers"] if inquiries else []),
+                         *(["relationship_changes"] if relationship_claims else []),
                          *(["thread_reviews"] if thread_sources else []),
                          *(["world_move"] if world_required and world_move_type is not type(None) else [])],
         })
@@ -1272,6 +1303,31 @@ def _outcome_wire_model(
             observable_consequences: list[str] = Field(min_length=1, max_length=4)
 
         result_model = ResponsiveTurnOutcomeDecisionDraft
+    if relationship_claims:
+        # The same change channel, with a required nullable slot for each player claim.
+        # Without a current assertion there is no selectable settlement.
+        fields = {}
+        for i, claim in enumerate(relationship_claims):
+            parties = _claim_parties(controlled_id, claim)
+            choice = type(None)
+            if claim.kind == "settle":
+                refs = tuple(key for key, row in (relations or {}).items()
+                             if parties <= {row["subject_id"], row["object_id"]})
+                if refs:
+                    choice = create_model(f"SettleBond{i}", __base__=relation_model,
+                                          op=(Literal["revise", "end"], ...), ref=(Literal[refs], ...))
+            else:
+                sides = tuple(ref for ref in cast_ids if len(parties) < 2 or ref in parties)
+                if len(sides) >= 2:
+                    choice = create_model(f"RecognizeBond{i}", __base__=relation_model,
+                                          op=(Literal["new"], ...), subject=(Literal[sides], ...),
+                                          object=(Literal[sides], ...))
+            # Compact decoding removes fixed-null fields. Supply exactly the same default locally.
+            fields[f"B{i}"] = (choice | None, None if choice is type(None) else ...)
+        if len(fields) < 4:
+            fields["other"] = (list[relation_model], Field(default_factory=list, max_length=4 - len(fields)))
+        reviews = create_model("BondDecisions", __config__=ConfigDict(extra="forbid"), **fields)
+        result_model = create_model("ReviewedBonds", __base__=result_model, relationship_changes=(reviews, ...))
     if inquiries:
         answers = create_model("InquiryAnswers", __config__=ConfigDict(extra="forbid"), **{
             f"Q{i}": (Answer, Field(description=f"{q.source} · {q.question}"))
@@ -1724,6 +1780,7 @@ class TurnOutcomeResolver:
                 (slot_id for slot_id, _role, filled in slots if not filled),
                 None,
             ) if not moves and seeks_contact_or_presence(contract) and not (existing_addressee or addressee_elsewhere) else None
+            hero_id = controlled_character_id(context_messages)
             response_model = _outcome_wire_model(
                 len(contract.actions),
                 known_cast=known_cast,
@@ -1732,16 +1789,14 @@ class TurnOutcomeResolver:
                     if action.action_type == "service" and action.requested_actor_id is not None
                     and action.subject_item_id is not None and action.requested_inventory is None},
                 handoff_states=item_reference_states(context_messages),
-                controlled_id=next((line.removeprefix("Controlled character:").strip()
-                                    for message in context_messages if message.role == "system"
-                                    for line in message.content.splitlines()
-                                    if line.startswith("Controlled character:")), None),
+                controlled_id=hero_id,
                 present_ids=set(action_reference_catalog(context_messages, "Physically present characters:")),
                 discovery_targets={index: str(action.subject_item_id) for index, action in enumerate(contract.actions)
                                    if action.subject_item_id is not None},
                 required_effects={index: action.expected_effect for index, action in enumerate(contract.actions)
                                   if action.expected_effect != "ordinary"},
                 inquiries=tuple(contract.inquiries),
+                relationship_claims=tuple(contract.relationship_claims),
                 required_artifact_counts=contract.required_artifact_counts(),
                 allow_choice=bool(contract.pending_player_choice),
                 evidence=authoritative_context,
@@ -1826,6 +1881,11 @@ class TurnOutcomeResolver:
                             role="system",
                             content=_OUTCOME_PROMPT
                             + (_INQUIRY_PROMPT if contract.inquiries else "")
+                            + ("\nFor relationship_claims decide B0, B1, ... in order in relationship_changes. "
+                               "Use null for disputed or unverified claims. A player assertion alone is no proof. "
+                               "Only acknowledge a new bond if established now. Settle only the matching current "
+                               "ref. Cite payment actions in requires. Keep physical results separate from bond "
+                               "decisions. Reserve other for unrelated changes." if contract.relationship_claims else "")
                             + "\n\n[OUTPUT JSON SCHEMA]\n"
                             + model_schema_json(response_model),
                         ),
@@ -1972,8 +2032,11 @@ class TurnOutcomeResolver:
             local_refs = {ref for ref in met if met.count(ref) == 1}
             if len(met) != 1:
                 local_refs.discard("newcomer")
+            changes = draft.relationship_changes
+            if contract.relationship_claims:
+                changes = _reviewed_changes(changes, contract, hero_id, relations or {})
             decision.relationship_changes = _bound_relationship_changes(
-                draft.relationship_changes, relations or {}, set(known_cast or ()), local_refs)
+                changes, relations or {}, set(known_cast or ()), local_refs, len(contract.relationship_claims))
             decision.player_item_handoffs = [
                 handoff for handoff in decision.player_item_handoffs
                 if not handoff.newcomer_ref or handoff.newcomer_ref in local_refs

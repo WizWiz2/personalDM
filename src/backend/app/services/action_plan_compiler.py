@@ -154,7 +154,7 @@ class ActionPlanCompiler:
         """
         if (
             not contract.actions
-            or contract.inquiries
+            or contract.inquiries or contract.relationship_claims
             or contract.addressed_response_requested
             or contract.pending_player_choice
             or any(action.action_type != "movement" for action in contract.actions)
@@ -901,6 +901,7 @@ class ActionPlanCompiler:
             opened_threads=decision.opened_threads,
             established_facts=decision.established_facts,
             relationship_changes=decision.relationship_changes,
+            relationship_claims=[claim.evidence for claim in contract.relationship_claims],
             newcomer_item_handoffs=newcomer_handoffs,
             addressed_response_requested=addressed,
             personal_name_revealed=False,

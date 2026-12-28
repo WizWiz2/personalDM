@@ -215,6 +215,7 @@ class TurnPlan(BaseModel):
     character_beats: list[str] = Field(default_factory=list, max_length=6)
     established_facts: list[FactClaim] = Field(default_factory=list, max_length=4)
     relationship_changes: list[RelationshipChange] = Field(default_factory=list, max_length=4)
+    relationship_claims: list[str] = Field(default_factory=list, max_length=4)
     newcomer_item_handoffs: list[NewcomerItemHandoff] = Field(default_factory=list, max_length=4)
     world_thread_closures: list[WorldThreadClosure] = Field(default_factory=list, max_length=12)
     opened_threads: list[OpenedThread] = Field(default_factory=list, max_length=1)

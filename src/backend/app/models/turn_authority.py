@@ -178,6 +178,7 @@ class NewcomerItemHandoff(BaseModel):
 
 class RelationshipChange(ActionEffect):
     """A relationship (incl. a debt) this outcome starts, revises or ends; an existing one by row ID."""
+    claim_index: int | None = Field(default=None, ge=0, le=3)
     op: Literal["new", "revise", "end"]
     relationship_id: UUID | None = None
     # None only for this turn's newcomer, who receives an ID when materialized.
@@ -273,6 +274,7 @@ class TurnAuthority(BaseModel):
     opened_threads: list[OpenedThread] = Field(default_factory=list, max_length=1)
     established_facts: list[FactClaim] = Field(default_factory=list, max_length=4)
     relationship_changes: list[RelationshipChange] = Field(default_factory=list, max_length=4)
+    relationship_claims: list[str] = Field(default_factory=list, max_length=4)
     newcomer_item_handoffs: list[NewcomerItemHandoff] = Field(default_factory=list, max_length=4)
     allowed_existing_npc_arrivals: list[ExistingNpcArrival] = Field(default_factory=list)
     object_names: list[str] = Field(default_factory=list)
@@ -384,10 +386,22 @@ class TurnAuthority(BaseModel):
             "observable_consequence_count": len(self.observable_consequences),
         }
 
+    def relationship_lines(self) -> dict[str, str]:
+        """Derive again after delayed steps, so a failed transfer cannot leave a positive verdict."""
+        applied = {c.claim_index: c for c in self.relationship_changes
+                   if c.claim_index is not None and c.subject_id and c.object_id}
+        labels = {"new": "Связь установлена", "revise": "Связь изменена", "end": "Связь прекращена"}
+        return {
+            f"B{i}": (f"{labels[applied[i].op]} — {applied[i].description}" if i in applied
+                      else f"Изменение не подтверждено — «{quote}»")
+            for i, quote in enumerate(self.relationship_claims)
+        }
+
     def canon_lines(self) -> dict[str, str]:
         """Canon facts and notes plus this turn's established facts (``E<n>``)."""
         return {
             **{entry.ref: entry.text for entry in self.canon},
+            **self.relationship_lines(),
             **{f"E{index}": " — ".join((fact.subject_name, fact.slot_label, fact.value))
                for index, fact in enumerate(self.established_facts, start=1)},
         }
@@ -488,7 +502,7 @@ class TurnAuthority(BaseModel):
             outcome = " ".join(move.outcome.split())
             if outcome not in preview:
                 preview.append(outcome)
-        return [*preview, *self.information_lines()]
+        return [*preview, *self.information_lines(), *self.relationship_lines().values()]
 
     def executed_steps(self) -> list[dict]:
         """Public view of what the executor did: the only step results prose must not overwrite."""

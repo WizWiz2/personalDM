@@ -440,6 +440,7 @@ class TurnAuthorityService:
             opened_threads=list(plan.opened_threads) if plan else [],
             established_facts=list(plan.established_facts) if plan else [],
             relationship_changes=list(plan.relationship_changes) if plan else [],
+            relationship_claims=list(plan.relationship_claims) if plan else [],
             newcomer_item_handoffs=[h for h in plan.newcomer_item_handoffs if prerequisite_completed(h)] if plan else [],
         )
 
