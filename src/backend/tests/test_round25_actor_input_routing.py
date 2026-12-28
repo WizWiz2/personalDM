@@ -100,12 +100,13 @@ def test_assistant_persists_actor_from_final_turn_authority():
     assert TurnRepository._effective_acting_character_id(data) == anna_id
 
 
-def _scene(scene_id, location_id, participant_names):
+def _scene(scene_id, location_id, participants):
     return SimpleNamespace(
         scene_id=scene_id,
         location_id=location_id,
         location_path=["Город", str(location_id)],
-        participant_names=list(participant_names),
+        participant_ids=[person.id for person in participants],
+        participant_names=[person.canonical_name for person in participants],
         object_names=[],
     )
 
@@ -178,16 +179,16 @@ async def _service_fixture(*, target_has_anna: bool, monkeypatch=None):
     source_state = _scene(
         source_scene_id,
         source_location,
-        ["Алексей", "Анна Левина"],
+        [hero, anna] if target_has_anna else [anna],
     )
     target_state = _scene(
         target_scene_id,
         target_location,
-        ["Алексей", "Анна Левина"] if target_has_anna else ["Алексей"],
+        [hero, anna] if target_has_anna else [hero],
     )
     service._scene_state = SimpleNamespace(
         get=AsyncMock(
-            side_effect=lambda _campaign_id, scene_id: (
+            side_effect=lambda _campaign_id, scene_id, *, physical_only=False: (
                 source_state if scene_id == source_scene_id else target_state
             )
         )
