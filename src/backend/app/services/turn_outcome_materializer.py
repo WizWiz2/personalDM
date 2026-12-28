@@ -146,7 +146,7 @@ class TurnOutcomeMaterializer:
             character = await self._create(authority, introduction, source_turn_id)
             created_ids.append(character.id)
             known_names.add(key)
-            if introduction.sent_for:
+            if introduction.offscreen:
                 continue
             if authority.beat_owner_id is None and identity_key(authority.beat_owner_name or "") == key:
                 authority.beat_owner_id = authority.acting_character_id = character.id
@@ -334,6 +334,7 @@ class TurnOutcomeMaterializer:
             authority.campaign_id,
             CharacterCreate(
                 canonical_name=introduction.canonical_name,
+                current_location_id=introduction.observed_location_id,
                 description=introduction.description or introduction.role,
                 appearance=introduction.appearance,
                 voice=introduction.voice,
@@ -350,6 +351,8 @@ class TurnOutcomeMaterializer:
                     "temporary_name": introduction.temporary_name,
                     **({"slot_id": introduction.resident_slot} if introduction.resident_slot else {}),
                     **({"sent_for": True} if introduction.sent_for else {}),
+                    **({"observed_location_id": str(introduction.observed_location_id)}
+                       if introduction.observed_location_id else {}),
                 },
             ),
             stable_entity_id=stable_id,
@@ -362,6 +365,8 @@ class TurnOutcomeMaterializer:
                     entity_id=str(character.id),
                 )
             )
+        if introduction.observed_location_id:
+            return character
         if introduction.sent_for:
             # Offscreen in the wider place this scene belongs to, until the world brings them.
             here = await self._session.get(Location, str(await self._scenes.get_location_id(authority.target_scene_id)))

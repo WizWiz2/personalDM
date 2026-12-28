@@ -33,6 +33,7 @@ from app.services.master_service import MasterService
 from app.services.scene_state_service import SceneStateService
 from app.services.planning_context import action_reference_catalog
 from app.services.player_intent_interpreter import PlayerIntentInterpreter, is_mundane_contract
+from app.services.presence_service import PresenceService
 from app.services.provider_request_timing import local_span
 from app.services.role_model_router import ModelRole, RoleModelRouter
 from app.services.turn_authority_planner import CoordinatedTurnPlan
@@ -121,20 +122,12 @@ class TurnIntentPlanningPipeline:
         targets = {str(a.destination_location_id) for a in contract.actions if a.destination_location_id}
         if not targets:
             return {}
-        campaign = await self._session.get(Campaign, str(campaign_id))
-        rows = await self._session.execute(
-            select(Character.current_location_id, Entity.canonical_name)
-            .join(Entity, Entity.id == Character.entity_id)
-            .where(
-                Entity.campaign_id == str(campaign_id),
-                Entity.status != "inactive",
-                Character.current_location_id.in_(targets),
-                Entity.id != (campaign.player_character_id if campaign else ""),
-            )
-        )
+        rows = await self._session.execute(PresenceService.known_occupants(campaign_id).where(
+            Character.current_location_id.in_(targets)))
         cast: dict[str, list[str]] = {}
-        for location_id, name in rows.all():
-            cast.setdefault(names.get(location_id, location_id), []).append(name)
+        for person, name, location_id, hero in rows:
+            if person != hero:
+                cast.setdefault(names.get(location_id, location_id), []).append(name)
         return cast
 
     async def _uncast(self, campaign_id, names) -> tuple[str, ...]:

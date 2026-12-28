@@ -141,6 +141,8 @@ nobody is also a valid result. Anyone who appears must be typed in npc_introduct
 
 For actions=[] supply at least one short concrete external result in observable_consequences.
 Decide the substance of the reply. Leave the exact dialogue to the narrator.
+A person observed at observed_location_id belongs there, not here. Use npc_introductions
+with that exact observation index, never arriving, resident_slot or a local response.
 For response_speaker_name select an exact offered designation, "newcomer" for a single typed
 introduction who responds, or null when nobody can be bound. Do not supply an unlisted title. Every newly encountered person must be in
 npc_introductions. response_after_action_index is the prerequisite action index if reaching the
@@ -674,6 +676,7 @@ def _outcome_wire_model(
     evidence: str | None = None,
     ordinary_movement_destinations: dict[int, str] | None = None,
     observation_indices: set[int] | None = None,
+    remote_indices: set[int] | None = None,
     allow_introductions: bool = True,
     present_names: list[str] | None = None,
     movement_indices: set[int] | None = None,
@@ -842,12 +845,12 @@ def _outcome_wire_model(
         taken_from_item_id: copy_reference_type = None
         reserved_item_id: None = None
 
-    if bound_response_speaker and action_count:
-        # The addressee is already here: a newcomer is only someone a frozen action brings in.
+    if (bound_response_speaker or remote_indices) and action_count:
+        # When an act can reveal somebody elsewhere, its index owns the introduction.
         IndexedNpcIntroductionDraft = create_model(
             "ArrivingNpcIntroductionDraft", __base__=IndexedNpcIntroductionDraft,
             after_action_index=(Literal[tuple(range(action_count))], Field(
-                description="Frozen action whose result brings this person here.")),
+                description="Frozen action where this person is first seen. Distant observation keeps them there.")),
         )
 
     if movement_indices and not required_slot:
@@ -870,6 +873,16 @@ def _outcome_wire_model(
             "ResidentNpcIntroductionDraft", __base__=IndexedNpcIntroductionDraft,
             resident_slot=(Literal[required_slot], ...),
         )
+
+    if movement_indices and remote_indices and not required_slot:
+        # A sighting has its own source, never the destination keeper's travel index.
+        sighting = create_model(
+            "DistantSighting", __base__=npc_model,
+            after_action_index=(Literal[tuple(sorted(remote_indices))], ...),
+            resident_slot=(type(None), None),
+        )
+        IndexedNpcIntroductionDraft = (IndexedNpcIntroductionDraft | sighting
+                                       if resident_slots or new_destination_contact else sighting)
 
     placement_model = NpcItemPlacement
     if npc_placement_targets is not None:
@@ -950,7 +963,7 @@ def _outcome_wire_model(
         action_model = reduce(or_, variants)
 
     introduction_cap = (
-        (1 if required_slot else 4 if resident_slots or not movement_indices or new_destination_contact else 0)
+        (1 if required_slot else 4 if remote_indices or resident_slots or not movement_indices or new_destination_contact else 0)
         if allow_introductions else 0
     )
     def ignore_unbound_selection(value, handler):
@@ -1483,6 +1496,7 @@ def normalize_outcome_draft(
         encountered = [
             npc["canonical_name"] for npc in introductions
             if not npc["sent_for"] and npc["after_action_index"] == draft.response_after_action_index
+            and (npc["after_action_index"] is None or not contract.actions[npc["after_action_index"]].observed_location_id)
         ]
         response_speaker = encountered[0] if len(encountered) == 1 else None
     revealed_name = draft.response_revealed_name if response_speaker else None
@@ -1738,6 +1752,7 @@ class TurnOutcomeResolver:
                     and action.movement_method == "ordinary"
                     and action.destination_location
                 },
+                remote_indices={i for i, act in enumerate(contract.actions) if act.observed_location_id},
                 observation_indices={
                     index
                     for index, action in enumerate(contract.actions)
@@ -1951,7 +1966,9 @@ class TurnOutcomeResolver:
             decision.established_facts = _bound_fact_claims(
                 claims, fact_slots or {}, {**(known_places or {}), **(known_cast or {})})
             decision = self._normalize_temporary_identities(decision)
-            met = [npc.local_ref for npc in decision.npc_introductions if not npc.sent_for and npc.local_ref]
+            distant = {i for i, act in enumerate(contract.actions) if act.observed_location_id}
+            met = [npc.local_ref for npc in decision.npc_introductions
+                   if not npc.sent_for and npc.local_ref and npc.after_action_index not in distant]
             local_refs = {ref for ref in met if met.count(ref) == 1}
             if len(met) != 1:
                 local_refs.discard("newcomer")

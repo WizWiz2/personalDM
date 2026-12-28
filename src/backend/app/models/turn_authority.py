@@ -41,6 +41,11 @@ class PlannedNpcIntroduction(BaseModel):
     arrives: bool = False
     # Offscreen: an errand's target or a named person spoken of; only an arrival brings them.
     sent_for: bool = False
+    observed_location_id: UUID | None = None
+
+    @property
+    def offscreen(self) -> bool:
+        return self.sent_for or self.observed_location_id is not None
 
 
 class PlannedPlaceIntroduction(BaseModel):
@@ -351,7 +356,7 @@ class TurnAuthority(BaseModel):
     @property
     def onscreen_introductions(self) -> list[PlannedNpcIntroduction]:
         """Reserving an offscreen identity does not authorize its presence."""
-        return [item for item in self.allowed_new_npcs if not item.sent_for]
+        return [item for item in self.allowed_new_npcs if not item.offscreen]
 
     @property
     def allowed_new_npc_names(self) -> list[str]:
@@ -563,6 +568,11 @@ class TurnAuthority(BaseModel):
             "allowed_existing_npc_arrivals": self.allowed_existing_npc_arrival_names,
             **({"character_aliases": self.character_aliases} if self.character_aliases else {}),
             "known_absent_characters": self.known_absent_character_names,
+            "observed_elsewhere": [
+                {"canonical_name": npc.canonical_name, "location_id": str(npc.observed_location_id),
+                 "action_index": npc.after_action_index}
+                for npc in self.allowed_new_npcs if npc.observed_location_id
+            ],
             "present_before_departure": self.present_before_departure,
             "canon": self.canon_lines(),
             "scene_time": self.scene_time,

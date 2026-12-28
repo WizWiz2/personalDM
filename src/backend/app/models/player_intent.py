@@ -58,6 +58,7 @@ class PlayerActionIntent(BaseModel):
 
     # A local action can presuppose a place without authorizing a trip.
     required_location_id: UUID | None = None
+    observed_location_id: UUID | None = None
 
     # Movement authority is only the human-selected endpoint, never a route/path policy.
     destination_location: str | None = Field(default=None, max_length=255)
@@ -85,6 +86,8 @@ class PlayerActionIntent(BaseModel):
 
     @model_validator(mode="after")
     def validate_domain_fields(self):
+        if self.observed_location_id and self.action_type != "observation":
+            raise ValueError("Only an observation can select a distant location")
         if self.expected_effect in {"item_change", "item_read"} and self.subject_item_id is None and self.item_id is None:
             raise ValueError("a requested physical property change requires its registered subject")
         if self.requested_actor_id is not None and self.action_type != "service":

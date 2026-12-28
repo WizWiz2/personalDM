@@ -9,7 +9,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.db.action_sequence_table import ActionSequence
 from app.db.repositories.location_repo import LocationRepository
 from app.db.repositories.scene_repo import SceneRepository
-from app.db.scene_location_table import SceneLocationLink
 from app.db.scene_state_table import SceneRuntimeState
 from app.db.scene_transition_table import SceneTransition
 from app.db.tables import Campaign, Character, Entity, Scene, SceneParticipant
@@ -21,6 +20,7 @@ from app.services.location_identity import (
     is_route_labeled_location_name,
     same_location_reference,
 )
+from app.services.presence_service import PresenceService
 from app.services.player_destination_authorization import (
     DestinationAuthorization,
     PlayerDestinationAuthorizer,
@@ -813,32 +813,12 @@ class SceneTransitionExecutor:
         campaign_id: UUID,
         location_id: UUID | None,
     ) -> list[UUID]:
-        """Restore previously presented characters that still physically occupy the target.
-
-        ``current_location_id`` alone is not enough: a character may exist in the world without
-        ever having been presented to the player. Requiring a previous SceneParticipant row at the
-        same physical location preserves revisit continuity without exposing hidden population.
-        """
+        """The preview and the actual arrival use the same population."""
         if location_id is None:
             return []
-        result = await self._session.execute(
-            select(Entity.id)
-            .join(Character, Character.entity_id == Entity.id)
-            .join(SceneParticipant, SceneParticipant.entity_id == Entity.id)
-            .join(
-                SceneLocationLink,
-                SceneLocationLink.scene_id == SceneParticipant.scene_id,
-            )
-            .where(
-                Entity.campaign_id == str(campaign_id),
-                Entity.entity_type == "character",
-                Character.current_location_id == str(location_id),
-                SceneLocationLink.location_id == str(location_id),
-            )
-            .distinct()
-            .order_by(Entity.canonical_name)
-        )
-        return [UUID(value) for value in result.scalars().all()]
+        query = PresenceService.known_occupants(campaign_id).where(
+            Character.current_location_id == str(location_id))
+        return [UUID(value) for value in await self._session.scalars(query)]
 
     async def _restore_scene_participant_locations(self, scene_id: UUID) -> None:
         location_id = await self._scenes.get_location_id(scene_id)

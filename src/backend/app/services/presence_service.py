@@ -2,11 +2,11 @@ from __future__ import annotations
 
 from uuid import UUID
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.scene_location_table import SceneLocationLink
-from app.db.tables import Character, Entity, Scene, SceneParticipant
+from app.db.tables import Campaign, Character, Entity, Scene, SceneParticipant
 
 
 class PresenceService:
@@ -20,6 +20,21 @@ class PresenceService:
 
     def __init__(self, session: AsyncSession):
         self._session = session
+
+    @staticmethod
+    def known_occupants(campaign_id: UUID):
+        """History establishes acquaintance, never position. A sighting counts without a visit."""
+        seen = select(SceneParticipant.id).where(SceneParticipant.entity_id == Entity.id).exists()
+        return (select(Entity.id, Entity.canonical_name, Character.current_location_id,
+                       Campaign.player_character_id)
+                .join(Character, Character.entity_id == Entity.id)
+                .join(Campaign, Campaign.id == Entity.campaign_id)
+                .where(Entity.campaign_id == str(campaign_id), Entity.entity_type == "character",
+                       Entity.status.not_in(("inactive", "dead", "destroyed")),
+                       Character.current_location_id.is_not(None),
+                       or_(seen, Entity.id == Campaign.player_character_id,
+                           func.json_extract(Entity.custom_fields, "$.observed_location_id").is_not(None)))
+                .order_by(Entity.canonical_name, Entity.id))
 
     async def add_participant(
         self,

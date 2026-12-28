@@ -21,6 +21,7 @@ from app.models.turn_authority import NewcomerItemHandoff, PlannedNpcIntroductio
 from app.services.entity_identity import identity_key
 from app.services.llm_usage_tracker import record_decision
 from app.services.item_state_authority import load_item_states
+from app.services.presence_service import PresenceService
 from app.services.scene_state_service import SceneStateService
 from app.services.turn_authority_planner import CoordinatedTurnPlan
 from app.services.turn_planner import (
@@ -495,23 +496,21 @@ class ActionPlanCompiler:
             virtual_owners.update({item.reserved_item_id: player_id if item.owned_by_player else None
                                    for items in created_by_source.values() for item in items})
 
+        # Sight grants neither travel nor the right to address/hand things to a distant person.
+        observed = {i: act.observed_location_id for i, act in enumerate(contract.actions)
+                    if act.observed_location_id}
+        if not set(observed.values()).issubset(by_id):
+            raise PlanContractError("Observation outside the campaign location catalog")
+        people = []
         virtual_positions = {}
-        hero_name = None
-        if any(action.expected_effect == "presence_check" for action in contract.actions):
-            from app.db.tables import Character
-
-            virtual_positions = {name: (UUID(place), None) for name, place in (
-                await self._session.execute(select(Entity.canonical_name, Character.current_location_id)
-                    .join(Character, Character.entity_id == Entity.id)
-                    .where(Entity.campaign_id == str(campaign_id), Entity.status != "inactive",
-                           Character.current_location_id.is_not(None)))
-            ).all()}
-            campaign = await self._session.get(Campaign, str(campaign_id))
-            hero = await self._session.get(Entity, campaign.player_character_id) if campaign and campaign.player_character_id else None
-            hero_name = hero.canonical_name if hero else None
+        if any(action.expected_effect == "presence_check" and not action.observed_location_id
+               for action in contract.actions):
+            people = (await self._session.execute(PresenceService.known_occupants(campaign_id))).all()
+            virtual_positions = {ref: (UUID(place), None) for ref, _, place, _ in people}
 
         newcomer_handoffs: list[NewcomerItemHandoff] = []
-        met = [npc.local_ref for npc in decision.npc_introductions if not npc.sent_for]
+        met = [npc.local_ref for npc in decision.npc_introductions
+               if not npc.sent_for and npc.after_action_index not in observed]
         origins = {}
         for index, action in enumerate(contract.actions):
             origins[index] = cursor
@@ -622,13 +621,15 @@ class ActionPlanCompiler:
             else:
                 step = self._compile_nonmovement(effective_action, outcome)
             if virtual_positions and action.action_type == "movement" and step.resolution == "auto_success":
-                for name in [hero_name, *step.transition.carry_participants]:
-                    if name:
-                        virtual_positions[name] = cursor
-            if action.expected_effect == "presence_check" and step.resolution == "auto_success":
+                for ref, name, _, hero_id in people:
+                    if ref == hero_id or (virtual_positions[ref] == origins[index]
+                                          and name in step.transition.carry_participants):
+                        virtual_positions[ref] = cursor
+            if (action.expected_effect == "presence_check" and index not in observed
+                    and step.resolution == "auto_success"):
                 # Resolve at this hop, including departures/companions from earlier hops.
                 # Old descriptions and historical scene memberships are not occupancy evidence.
-                occupants = [name for name, position in virtual_positions.items() if position == cursor]
+                occupants = [name for ref, name, _, _ in people if virtual_positions[ref] == cursor]
                 step.observable_outcome = "Присутствуют: " + ", ".join(occupants) + "."
             request = effective_action.requested_inventory
             if (player_id is not None and request and request.operation in {"take", "store"} and request.actor_id != player_id
@@ -860,9 +861,10 @@ class ActionPlanCompiler:
                 personal_name_evidence=item.personal_name_evidence,
                 reason=item.reason,
                 after_action_index=item.after_action_index,
-                resident_slot=item.resident_slot,
-                arrives=item.arrives,
+                resident_slot=None if item.after_action_index in observed else item.resident_slot,
+                arrives=item.arrives and item.after_action_index not in observed,
                 sent_for=item.sent_for,
+                observed_location_id=None if item.sent_for else observed.get(item.after_action_index),
             )
             for item in decision.npc_introductions
         ]

@@ -106,6 +106,8 @@ otherwise. Bind subject_item_id for item_change. Reading alone is not a property
 EACH registered document whose contents/fields are requested, including a spoken request for an NPC
 to read or dictate it. Such a request is a service world_action, not discarded ordinary speech.
 Use one read action per document. A question unrelated to reading remains ordinary speech.
+For a view of ANOTHER known place, use observation and observed_location_id for the distant
+place. Keep required_location_id for the observer's position only. A sighting is not travel.
 A physical inspection of WHO IS HERE after a move is expected_effect=presence_check; the engine
 fills its result from current occupants, not old location descriptions, scene goals or history.
 Inventory IDs designate WHOLE registered objects. Taking one sheet from a stack, cutting a piece
@@ -171,6 +173,7 @@ class PlayerActionIntentDraft(BaseModel):
     return_to_action_index: int | None = Field(default=None, ge=0, le=7)
     place: str | None = None
     required_location_id: str | None = None
+    observed_location_id: str | None = None
     requested_companions: list[str] = Field(default_factory=list, max_length=8)
     movement_method: Literal[
         "ordinary", "special", "teleportation", "force", "stealth", "ability"
@@ -432,7 +435,9 @@ def _intent_wire_model(context_messages: list[ChatMessage], references: dict[str
         premise = (_place_choice(refs) | None, Field(default=None, description=(
             "Known place ID where this act explicitly assumes the hero already is. "
             "Null for an unspecified position, a place only mentioned, or a distant target.")))
-        local = create_model("LocatedLocalAction", __base__=local, required_location_id=premise)
+        local = create_model("LocatedLocalAction", __base__=local, required_location_id=premise,
+                             observed_location_id=(_place_choice(refs) | None, Field(default=None,
+                                 description="Distant place seen from here. Null for local acts.")))
         timed = create_model("LocatedTimeAction", __base__=timed, required_location_id=premise)
     variants = [movement, _SequenceReturnWire, timed, _ProducedInventoryWire, speech, _DelegatedWire, local]
     if visited:
@@ -550,6 +555,7 @@ def _normalized_action(
         "intent": intent,
         "subject_item_id": action.subject_item_id,
         "required_location_id": action.required_location_id,
+        "observed_location_id": action.observed_location_id if action_type == "observation" else None,
         "requested_actor_id": action.requested_actor_id if action_type == "service" else None,
         "expected_effect": action.expected_effect,
         "destination_location": None,
@@ -634,7 +640,9 @@ def _inquiries(draft: PlayerIntentContractDraft, actions: list[dict]) -> list[In
         if index in covered or len(result) >= 12:
             continue
         read = action["expected_effect"] == "item_read"
-        if read or (action["action_type"] == "observation" and action["expected_effect"] == "ordinary"):
+        if read or action["observed_location_id"] or (
+            action["action_type"] == "observation" and action["expected_effect"] == "ordinary"
+        ):
             result.append(Inquiry(source="document" if read else "inspection",
                                   action_index=index, question=action["intent"][:200]))
     if not result and draft.world_state_question:

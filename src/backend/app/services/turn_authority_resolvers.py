@@ -227,7 +227,7 @@ class NpcIntroductionResolver:
             # empty slot or are the keeper already there (B8 T6: «Хозяин…» beside «Трактирщик»).
             found = [item for item in introductions
                      if not getattr(item, "resident_slot", None) and not getattr(item, "arrives", False)
-                     and not getattr(item, "sent_for", False)]  # sent for: elsewhere, not the keeper
+                     and not item.offscreen]
             keepers = found if filled else found[:1]
             introductions = [item.model_copy(update={"resident_slot": slot})
                              if any(item is keeper for keeper in keepers) else item for item in introductions]
@@ -303,7 +303,7 @@ class NpcIntroductionResolver:
                 matches = [entity for entity in all_characters if UUID(str(entity.id)) == existing_id]
                 if not matches:
                     raise AuthorityResolutionError("NPC cast identity does not belong to this campaign")
-            offscreen = getattr(introduction, "sent_for", False)
+            offscreen = introduction.offscreen
             local = getattr(introduction, "local_ref", None)
             if local and holder is None and existing_id is None:
                 # A newly allocated actor cannot be rebound by a role or a bystander match.
@@ -410,7 +410,7 @@ class NpcIntroductionResolver:
             existing_id, existing = next(iter(unique_matches.items()))
             existing_key = identity_key(existing.canonical_name)
             bound.update(dict.fromkeys(designations, existing.canonical_name))
-            if existing_key in present_keys or introduction.sent_for:
+            if existing_key in present_keys or offscreen:
                 continue  # Someone sent for a known person: they come later, by a world move.
 
             current_location_id = character_locations.get(existing_id)
@@ -433,7 +433,7 @@ class NpcIntroductionResolver:
         # Authorized first appearances are physically present for narrator/validator this turn.
         for introduction in new_introductions:
             key = identity_key(introduction.canonical_name)
-            if key and key not in present_keys and not introduction.sent_for:
+            if key and key not in present_keys and not introduction.offscreen:
                 names.append(introduction.canonical_name)
                 present_keys.add(key)
 

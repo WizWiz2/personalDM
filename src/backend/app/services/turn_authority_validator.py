@@ -235,6 +235,7 @@ The typed facts define positions, custody and movement. Report ONLY these bans:
 1. absent_character: a known_absent_characters entry is physically here, or an individuated person
    not in present_characters, allowed_new_npcs or allowed_existing_npc_arrivals speaks here in
    quotes. Unnamed, non-speaking background (a crowd, patrons, passers-by) is allowed.
+   observed_elsewhere permits a sighting at the specified distant place only.
    MENTIONING someone who is not here is allowed: names in dialogue, memories, rumours, elsewhere.
    Set known_absent_name to the exact known_absent_characters entry when it is one, else null.
 2. canon_conflict: prose denies or overwrites a canon entry (F facts, N notes, E facts this turn
