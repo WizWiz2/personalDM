@@ -245,3 +245,65 @@ async def test_an_invalid_debit_blocks_only_that_split_and_its_transfer(file_db,
         assert report.steps[0].observable_outcome is None
         assert report.steps[0].public_blocking_reason
         assert report.steps[2].observable_outcome == "На двери петли."
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source", ["local", "remote", "other_holder"])
+async def test_take_then_give_same_reference_checks_actual_custody_and_undo(file_db, source):
+    """QA-415 P2. The initial catalog is a snapshot, not the owner at step two."""
+    from pydantic import ValidationError
+
+    from app.services.context_compiler import ContextCompiler
+    from app.services.planning_context import intent_item_catalog
+    from app.services.player_intent_interpreter import (
+        PlayerIntentContractDraft, _intent_wire_model, normalize_intent_draft,
+    )
+    from app.services.provider_request_timing import validate_structured
+
+    async with file_db() as session:
+        cid, room, away, hero, npc, _, scene = await _world(session)
+        origin = {"local": str(room), "remote": str(away), "other_holder": None}[source]
+        owner = str(npc) if source == "other_holder" else None
+        chosen = await _item(session, cid, "Чашка", 1, location=origin, owner=owner)
+        twin = await _item(session, cid, "Чашка", 1, location=room)
+        messages, _ = await ContextCompiler(session).compile_context(cid, scene_id=scene)
+        refs = {str(item.item_id): ref for ref, item in intent_item_catalog(messages).items()}
+        wire = _intent_wire_model(messages)
+        text = "Поднимаю чашку и передаю её Алисе."
+        take = dict(actor_id=str(hero), action_type="inventory", contribution_kind="world_action",
+                    evidence_quote="Поднимаю чашку", intent="Поднять чашку", item_id=refs[chosen],
+                    inventory_operation="take")
+        give = dict(take, evidence_quote="передаю её Алисе", intent="Передать чашку",
+                    inventory_operation="give", inventory_target_id=str(npc))
+        for wrong in ([give, take], [dict(take, item_id=refs[twin]), give],
+                      [dict(take, actor_id=str(npc)), give]):
+            with pytest.raises(ValidationError):
+                validate_structured(wire, {"summary": text, "actions": wrong})
+        payload = validate_structured(wire, {"summary": text, "actions": [take, give]})
+        contract = normalize_intent_draft(PlayerIntentContractDraft.model_validate(payload), text)
+        assert contract.actions[1].inventory_target_id == npc
+        report = await _execute(session, cid, scene, contract, TurnOutcomeDecision(action_outcomes=[
+            ActionOutcomeDecision(action_index=i, resolution="auto_success", observable_outcome=result)
+            for i, result in enumerate(("Чашка поднята.", "Алиса приняла чашку."))
+        ]))
+        if source != "local":
+            assert [s.status for s in report.steps] == ["blocked", "skipped"]
+        else:
+            assert [(s.item_operation, s.item_result_owner_id) for s in report.steps] == [
+                ("take", hero), ("give", npc)]
+        seq = report.sequence_id
+        await ActionSequenceExecutor(session).mark_applied(seq)
+        await session.commit()
+
+    async with file_db() as check:
+        item = await check.get(Item, chosen)
+        assert item.current_owner_id == (str(npc) if source == "local" else owner)
+        assert item.current_location_id == (None if source == "local" else origin)
+        assert (await check.get(Item, twin)).current_location_id == str(room)
+        if source == "local":
+            assert await ActionSequenceExecutor(check).undo_applied(seq)
+            await check.commit()
+
+    async with file_db() as after:
+        item = await after.get(Item, chosen)
+        assert item.current_owner_id == owner and item.current_location_id == origin

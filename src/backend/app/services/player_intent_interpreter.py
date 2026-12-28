@@ -85,7 +85,8 @@ ordered actions of their own types — never collapse "запишу X, пото�
 and never drop the later act because an earlier act dominates the sentence. Connectives alone are
 not proof of multiplicity; a commitment the human actually stated is.
 Success and blockers are resolved only AFTER this extraction, including for known impossible attempts.
-Inventory: use the exact item reference in this turn's catalog; give also needs inventory_target_id.
+Inventory: use the same catalog reference throughout. Transfer to a person is give with
+inventory_target_id, including after an earlier take of that item. Drop leaves it at the location.
 The catalog tracks individual objects, not all possible supplies. Preparing fresh objects is
 item_creation followed by produced_item_action_index and ordinal, even if older examples exist.
 For a recipient first met in this input, choose give with npc:1 through npc:4 in order of
@@ -441,11 +442,11 @@ def _intent_wire_model(context_messages: list[ChatMessage], references: dict[str
             item_id=(items, ...),
         ))
     recipients = people.keys() - {controlled_id}
-    if owned and controlled_id:
+    if items and controlled_id:
         variants.append(create_model(
             "ReferencedGiveAction", __base__=_GiveWire,
-            actor_id=(Literal[(controlled_id,)] if controlled_id else str, ...),
-            item_id=(item_choice(owned), ...),
+            actor_id=(Literal[(controlled_id,)], ...),
+            item_id=(items, ...),
             inventory_target_id=(Literal[(*sorted(recipients), *get_args(LocalNpcRef))], ...),
         ))
     if objects and recipients:
@@ -477,6 +478,19 @@ def _intent_wire_model(context_messages: list[ChatMessage], references: dict[str
         npc_request_addressee_id: request_addressee = None
         # Present people are a choice; a not-yet-registered designation stays free text.
         addressed_character_name: (Literal[others] | str | None) if others else str | None = None
+
+        @model_validator(mode="after")
+        def validate_player_give_sources(self):
+            # Intent can reference an earlier acquisition. Only execution proves it succeeded.
+            sources = set(owned)
+            for act in self.actions:
+                if act.actor_id != controlled_id:
+                    continue
+                if isinstance(act, _InventoryWire) and act.inventory_operation in {"take", "store"}:
+                    sources.add(act.item_id)
+                elif isinstance(act, _GiveWire) and act.item_id not in sources:
+                    raise ValueError("Give requires a held item or an earlier acquisition of the same item")
+            return self
 
         @model_validator(mode="after")
         def drop_self_address(self):
