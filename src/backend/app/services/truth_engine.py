@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.db.action_sequence_table import ActionStep
 from app.db.scene_transition_table import SceneTransition
 from app.db.repositories.event_repo import EventRepository
-from app.db.tables import Entity, Event
+from app.db.tables import Campaign, Entity, Event
 from app.db.truth_engine_table import (
     AssertionSupport,
     EntityMention,
@@ -555,6 +555,21 @@ class WorldReducer:
             )
             if known != set(related):
                 raise ValueError("open_thread references entities outside this campaign")
+        actor_id = location_id = None
+        if payload.get("meeting") is not None:
+            from app.models.turn_authority import MeetingCommitment
+
+            meeting = MeetingCommitment.model_validate(payload["meeting"])
+            actor_id, location_id = str(meeting.actor_id), str(meeting.location_id)
+            kinds = dict((await self._session.execute(
+                select(Entity.id, Entity.entity_type).where(
+                    Entity.campaign_id == record.campaign_id, Entity.id.in_([actor_id, location_id])
+                )
+            )).all())
+            campaign = await self._session.get(Campaign, record.campaign_id)
+            if (kinds.get(actor_id) != "character" or kinds.get(location_id) != "location"
+                    or actor_id == campaign.player_character_id):
+                raise ValueError("meeting requires an NPC and a place in this campaign")
         scene_id = str(UUID(str(payload["scene_id"]))) if payload.get("scene_id") else None
         self._session.add(
             WorldThread(
@@ -564,6 +579,7 @@ class WorldReducer:
                 summary=summary,
                 status="open",
                 related_entity_ids_json=_json_dump(related),
+                meeting_actor_id=actor_id, meeting_location_id=location_id,
                 opened_by_event_id=record.event_id,
                 last_event_id=record.event_id,
             )

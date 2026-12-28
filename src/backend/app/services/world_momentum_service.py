@@ -99,8 +99,13 @@ class WorldMomentumService:
             or_(TruthEventRecord.event_key.like(f"{LEGACY_THREAD_KEY_PREFIX}:%"),
                 TruthEventRecord.event_key == LEGACY_THESIS_MIGRATION_KEY),
         )
-        for thread in (await self._session.execute(
-            select(WorldThread).where(
+        current_scene = await SceneRepository(self._session).get_by_id(scene_id)
+        current_place_id = str(current_scene.location_id) if current_scene and current_scene.location_id else None
+        for thread, actor_name, origin in (await self._session.execute(
+            select(WorldThread, Entity.canonical_name, Character.current_location_id)
+            .outerjoin(Entity, Entity.id == WorldThread.meeting_actor_id)
+            .outerjoin(Character, Character.entity_id == Entity.id)
+            .where(
                 WorldThread.campaign_id == str(campaign_id),
                 WorldThread.status.not_in(CLOSED_THREAD_STATUSES),
                 or_(
@@ -110,19 +115,18 @@ class WorldMomentumService:
                         Scene.campaign_id == str(campaign_id), Scene.status != "active",
                     )),
                 ),
-            ).order_by(WorldThread.id)
-        )).scalars():
+            ).order_by(WorldThread.meeting_actor_id.is_(None), WorldThread.id)
+        )).all():
             items.append({
                 "source": thread.summary,
-                "actor_id": None,
-                "actor_name": None,
-                "actor_location_id": None,
-                "offscreen": False,
+                "actor_id": thread.meeting_actor_id,
+                "actor_name": actor_name,
+                "actor_location_id": origin,
+                "offscreen": bool(origin and origin != current_place_id),
+                **({"meeting_location_id": thread.meeting_location_id} if thread.meeting_location_id else {}),
                 "te2_thread_id": thread.id,
             })
 
-        current_scene = await SceneRepository(self._session).get_by_id(scene_id)
-        current_place_id = str(current_scene.location_id) if current_scene and current_scene.location_id else None
         # Only previously encountered actors, not every hidden NPC in the DB.
         seen_ids = select(SceneParticipant.entity_id).join(
             Scene, SceneParticipant.scene_id == Scene.id,

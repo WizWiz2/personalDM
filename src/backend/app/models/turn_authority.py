@@ -113,10 +113,18 @@ class WorldThreadClosure(ActionEffect):
     evidence: str = Field(min_length=1, max_length=1000)
 
 
+class MeetingCommitment(BaseModel):
+    """An NPC agreed to meet the player at an existing place. No travel is implied."""
+    model_config = ConfigDict(extra="forbid")
+    actor_id: UUID
+    location_id: UUID
+
+
 class OpenedThread(ActionEffect):
     """A new directorial thread this outcome leaves open. Not a world fact: prose cannot contradict it."""
     summary: str = Field(min_length=12, max_length=300)
     related_entity_ids: list[UUID] = Field(default_factory=list, max_length=4)
+    meeting: MeetingCommitment | None = None
 
 
 class FactSlotDefinition(BaseModel):

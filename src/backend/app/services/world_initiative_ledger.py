@@ -49,6 +49,7 @@ class WorldInitiativeLedger:
             effects.append(TruthEventEffectCreate(effect_type=TruthEffectType.OPEN_THREAD, payload={
                 "thread_id": str(uuid4()),
                 "summary": opened.summary,
+                **({"meeting": opened.meeting.model_dump(mode="json")} if opened.meeting else {}),
                 "related_entity_ids": [str(entity_id) for entity_id in opened.related_entity_ids],
                 "scene_id": str(authority.target_scene_id) if authority.target_scene_id else None,
             }))
