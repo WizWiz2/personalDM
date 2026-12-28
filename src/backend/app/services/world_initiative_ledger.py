@@ -14,13 +14,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.db.repositories.event_repo import EventRepository
 from app.db.repositories.scene_repo import SceneRepository
 from app.db.tables import Character, Event
-from app.db.truth_engine_table import WorldThread
 from app.services.presence_service import PresenceService
 from app.services.truth_engine import WorldReducer
 from app.services.world_momentum_service import WorldMomentumService
 from app.models.event import EventCreate
 from app.models.truth_engine import (
-    CLOSED_THREAD_STATUSES,
     CanonicalEventCreate,
     TruthEffectType,
     TruthEventEffectCreate,
@@ -34,15 +32,14 @@ class WorldInitiativeLedger:
 
     async def _record_thread_changes(self, authority: TurnAuthority, assistant_turn_id: UUID) -> None:
         """TE2 thread lifecycle events of this pair; undo reverts them with the pair and rebuilds."""
-        effects, closing = [], set()
-        for closure in authority.world_thread_closures:
-            thread = await self._session.get(WorldThread, str(closure.thread_id)) if closure.thread_id else None
-            if thread is None or thread.campaign_id != str(authority.campaign_id) \
-                    or thread.status in CLOSED_THREAD_STATUSES or thread.id in closing:
+        effects = []
+        for closure in await WorldMomentumService(self._session).grounded_closures(
+            authority.campaign_id, authority.target_scene_id, authority.world_thread_closures,
+        ):
+            if not closure.thread_id:
                 continue
-            closing.add(thread.id)
             effects.append(TruthEventEffectCreate(effect_type=TruthEffectType.SET_THREAD_STATUS, payload={
-                "thread_id": thread.id,
+                "thread_id": str(closure.thread_id),
                 "status": "resolved" if closure.status == "resolved" else "abandoned",
             }))
         for opened in authority.opened_threads:

@@ -377,7 +377,9 @@ class TurnAuthorityService:
                 else None
             ),
             action_sequence=executed_sequence,
-            world_thread_closures=list(plan.world_thread_closures) if plan else [],
+            world_thread_closures=await WorldMomentumService(self._session).grounded_closures(
+                campaign_id, effective_scene_id, plan.world_thread_closures,
+            ) if plan and plan.world_thread_closures else [],
             opened_threads=list(plan.opened_threads) if plan else [],
             established_facts=list(plan.established_facts) if plan else [],
             relationship_changes=list(plan.relationship_changes) if plan else [],

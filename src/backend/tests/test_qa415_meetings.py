@@ -129,3 +129,44 @@ def test_meeting_references_are_closed_over_present_npcs_and_known_places():
     for who, where in [(hero, place), (absent, place), (npc, str(uuid4()))]:
         with pytest.raises(ValidationError):
             parse(who, where)
+
+
+async def _visit(session, cid, place):
+    from app.db.repositories.scene_repo import SceneRepository
+    from app.models.scene import SceneCreate
+    from app.services.scene_lifecycle import SceneLifecycleService
+    scene = await SceneRepository(session).create(cid, SceneCreate(title="Причал", location_id=place))
+    await SceneLifecycleService(session).activate(cid, scene.id)
+    await session.commit()
+    return scene.id
+
+
+@pytest.mark.asyncio
+async def test_resolved_requires_both_in_the_agreed_scene_but_cancellation_does_not(file_db):
+    from app.services.presence_service import PresenceService
+    from app.services.turn_undo_service import TurnUndoService
+    async with file_db() as session:
+        cid, scene, npc, hall, pier, tid = await _agree(session)
+        plan = await _plan(session, cid, scene, npc, pier)
+        closure = WorldThreadClosure(thread_id=tid, source=SUMMARY, actor_id=npc,
+                                     status="resolved", evidence="Мы встретились.")
+        plan.world_thread_closures = [closure]
+        assert not (await _authority(session, cid, scene, plan)).world_thread_closures
+        await _publish(session, cid, scene, "Ещё ждём.", world_thread_closures=[closure])
+    async with file_db() as session:
+        assert (await session.get(WorldThread, tid)).status == "open"
+        scene = await _visit(session, cid, pier)
+        assert not (await _authority(session, cid, scene, plan)).world_thread_closures
+        cancel = closure.model_copy(update={"status": "superseded", "evidence": "Встречу отменили."})
+        plan.world_thread_closures = [cancel]
+        assert (await _authority(session, cid, scene, plan)).world_thread_closures == [cancel]
+        await PresenceService(session).move_to_scene(scene, npc)
+        plan.world_thread_closures = [closure]
+        assert (await _authority(session, cid, scene, plan)).world_thread_closures == [closure]
+        await _publish(session, cid, scene, "Встретились.", world_thread_closures=[closure])
+    async with file_db() as session:
+        assert (await session.get(WorldThread, tid)).status == "resolved"
+        assert await TurnUndoService(session).undo_last_pair(cid)
+        await session.commit()
+    async with file_db() as session:
+        assert (await session.get(WorldThread, tid)).status == "open"

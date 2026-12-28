@@ -16,6 +16,8 @@ from app.db.repositories.scene_repo import SceneRepository
 from app.db.repositories.campaign_setup_repo import CampaignSetupRepository
 from app.models.session_zero_interview import SessionZeroDeadline
 from app.services.scene_state_service import SceneStateService
+from app.db.scene_location_table import SceneLocationLink
+from app.models.turn_authority import WorldThreadClosure
 from app.db.scene_state_table import SceneRuntimeState
 from app.db.truth_engine_table import TruthEventRecord, WorldThread
 from app.services.legacy_thesis_migration import LEGACY_THREAD_KEY_PREFIX, MIGRATION_KEY as LEGACY_THESIS_MIGRATION_KEY
@@ -59,6 +61,51 @@ class WorldMomentumService:
             result.append({"kind": "deadline", "deadline_id": key, "source": deadline.source,
                            "outcome": deadline.consequence, "due_phase": deadline.due_phase})
         return result
+
+    async def grounded_closures(
+        self, campaign_id: UUID, scene_id: UUID | None, reviews: list[WorldThreadClosure],
+    ) -> list[WorldThreadClosure]:
+        """Check proposed reviews against the current world, never against recalled prose."""
+        ids = {str(r.thread_id) for r in reviews if r.thread_id}
+        if not ids:
+            return list(reviews)
+        # Historical membership survives travel. Both actual positions must still match.
+        present = (
+            select(func.count(func.distinct(SceneParticipant.entity_id)))
+            .join(Character, Character.entity_id == SceneParticipant.entity_id)
+            .join(Entity, Entity.id == Character.entity_id)
+            .join(SceneLocationLink, SceneLocationLink.scene_id == SceneParticipant.scene_id)
+            .where(
+                SceneParticipant.scene_id == str(scene_id),
+                Campaign.current_scene_id == SceneParticipant.scene_id,
+                SceneLocationLink.location_id == WorldThread.meeting_location_id,
+                Character.current_location_id == WorldThread.meeting_location_id,
+                Entity.status.not_in(("dead", "destroyed")),
+                or_(Character.entity_id == WorldThread.meeting_actor_id,
+                    Character.entity_id == Campaign.player_character_id),
+            ).correlate(WorldThread, Campaign).scalar_subquery()
+        )
+        rows = await self._session.execute(
+            select(WorldThread.id, WorldThread.meeting_actor_id, present)
+            .join(Campaign, Campaign.id == WorldThread.campaign_id)
+            .where(WorldThread.campaign_id == str(campaign_id), WorldThread.id.in_(ids),
+                   WorldThread.status.not_in(CLOSED_THREAD_STATUSES))
+        )
+        available = {tid: (actor, count) for tid, actor, count in rows}
+        accepted = []
+        for review in reviews:
+            if not review.thread_id:
+                accepted.append(review)
+                continue
+            match = available.get(str(review.thread_id))
+            if match is None:
+                continue
+            actor, count = match
+            if actor and (actor != str(review.actor_id) or (review.status == "resolved" and count != 2)):
+                continue
+            del available[str(review.thread_id)]
+            accepted.append(review)
+        return accepted
 
     async def threads(self, campaign_id: UUID, scene_id: UUID | None, *, schedule=None) -> list[dict]:
         if scene_id is None:
@@ -199,6 +246,8 @@ class WorldMomentumService:
             if not raw:
                 continue
             for record in json.loads(raw):
+                if record.get("thread_id"):
+                    continue
                 closed.add((record["source"].casefold().strip(), record.get("actor_id")))
         items = [item for item in items if item.get("te2_thread_id") or item.get("deadline_id")
                  or (item["source"].casefold().strip(), item["actor_id"]) not in closed]
