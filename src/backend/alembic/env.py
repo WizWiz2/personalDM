@@ -30,8 +30,8 @@ import app.db.truth_engine_table  # Truth Engine 2 event/effect/projection table
 # access to the values within the .ini file in use.
 config = context.config
 
-# Interpret the config file for Python logging.
-if config.config_file_name is not None:
+# CLI owns its logging. Embedded startup migrations must preserve the host loggers and handlers.
+if config.config_file_name is not None and config.cmd_opts is not None:
     fileConfig(config.config_file_name)
 
 # Set the sqlalchemy.url dynamically from the application settings

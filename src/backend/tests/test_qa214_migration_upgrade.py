@@ -1,5 +1,6 @@
 """N-7 integration: an unversioned QA-213 pre-placement DB upgrades without manual stamp."""
 import asyncio
+import logging
 import sqlite3
 
 from alembic import command
@@ -55,3 +56,18 @@ async def test_unversioned_preplacement_db_gets_backup_and_new_columns(tmp_path,
     # A second start at head neither changes the schema nor creates a backup.
     await asyncio.to_thread(_migrate_sqlite)
     assert len(list(tmp_path.glob("qa213-unversioned.db.pre-migration-*.bak"))) == 1
+
+
+@pytest.mark.asyncio
+async def test_startup_upgrade_preserves_application_warning_delivery(tmp_path, monkeypatch, caplog):
+    from app.services import llm_usage_tracker
+
+    db = tmp_path / "startup.db"
+    monkeypatch.setattr(settings, "DATABASE_URL", f"sqlite+aiosqlite:///{db}")
+    await asyncio.to_thread(_migrate_sqlite)
+    llm_usage_tracker.logger.warning("trace after startup")
+    assert (llm_usage_tracker.__name__, logging.WARNING, "trace after startup") in caplog.record_tuples
+    with sqlite3.connect(db) as conn:
+        assert {"meeting_actor_id", "meeting_location_id"} <= {
+            row[1] for row in conn.execute("PRAGMA table_info(world_threads)")
+        }
