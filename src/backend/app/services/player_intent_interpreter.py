@@ -362,7 +362,12 @@ class _IntentWire(PlayerIntentContractDraft):
 
     @model_validator(mode="after")
     def validate_produced_sources(self):
+        has_destination = False
         for index, action in enumerate(self.actions):
+            if getattr(action, "required_location_id", None) == "arrival" and not has_destination:
+                raise ValueError("Arrival requires a preceding movement with a selected destination")
+            if getattr(action, "action_type", None) == "movement":
+                has_destination = getattr(action, "place", None) != "unresolved"
             departure = getattr(action, "return_to_action_index", None)
             if departure is not None and (
                 departure >= index or getattr(self.actions[departure], "action_type", None) != "movement"
@@ -451,8 +456,9 @@ def _intent_wire_model(context_messages: list[ChatMessage], references: dict[str
     timed = _TimeWire
     if refs:
         # A premise of a local act is not a travel destination.
-        premise = (_place_choice(refs) | None, Field(default=None, description=(
-            "Known place ID where this act explicitly assumes the hero already is. "
+        premise = (_place_choice({**refs, "arrival": "arrival"}) | None, Field(default=None, description=(
+            "Use arrival for an act at the end of the preceding move, including a new room. "
+            "Use a known ID for an independently required place. "
             "Null for an unspecified position, a place only mentioned, or a distant target.")))
         local = create_model("LocatedLocalAction", __base__=local, required_location_id=premise,
                              observed_location_id=(_place_choice(refs) | None, Field(default=None,
@@ -719,6 +725,16 @@ def normalize_intent_draft(
         _normalized_action(player_input, action, fallback_intent=fallback)
         for action in source_actions
     ]
+    # Resolve relative references only after removing speech and delegated entries.
+    last_movement = None
+    for index, action in enumerate(actions):
+        if action["action_type"] == "movement":
+            last_movement = index
+        elif action["required_location_id"] == "arrival":
+            if last_movement is None:
+                raise ValueError("Arrival requires a preceding movement")
+            action["required_location_id"] = None
+            action["required_arrival_index"] = last_movement
     for index, request in requests.items():
         actions[index]["requested_inventory"] = request.model_dump(mode="json")
     if draft.information_request_only or (

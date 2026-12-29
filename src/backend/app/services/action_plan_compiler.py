@@ -515,6 +515,7 @@ class ActionPlanCompiler:
         met = [npc.local_ref for npc in decision.npc_introductions
                if not npc.sent_for and npc.after_action_index not in observed]
         origins = {}
+        arrivals = set()
         for index, action in enumerate(contract.actions):
             origins[index] = cursor
             if action.action_type == "movement":
@@ -566,9 +567,11 @@ class ActionPlanCompiler:
                                       else "Передача предмета согласована."),
                         ))
             if outcome.resolution == "auto_success":
-                if action.required_location_id is not None and cursor != (action.required_location_id, None):
+                if ((action.required_location_id is not None and cursor != (action.required_location_id, None))
+                        or (action.required_arrival_index is not None and action.required_arrival_index not in arrivals)):
                     record_decision("validation_failures", "blocked", {
-                        "action_index": index, "required_location_id": str(action.required_location_id),
+                        "action_index": index, "required_arrival_index": action.required_arrival_index,
+                        "required_location_id": str(action.required_location_id) if action.required_location_id else None,
                         "current_location_id": str(cursor[0]) if cursor[0] and not cursor[1] else None,
                     }, role="planner")
                     outcome_by_index[index] = outcome.model_copy(update={
@@ -619,6 +622,7 @@ class ActionPlanCompiler:
                     if step.transition.required:
                         step.transition.carry_participants = list(outcome.carry_participants)
                     cursor = next_cursor
+                    arrivals.add(index)
                 if discovery and step.resolution == "auto_success":
                     discovery_steps.append(index)
             else:

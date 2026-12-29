@@ -58,6 +58,7 @@ class PlayerActionIntent(BaseModel):
 
     # A local action can presuppose a place without authorizing a trip.
     required_location_id: UUID | None = None
+    required_arrival_index: int | None = Field(default=None, ge=0, le=7)
     observed_location_id: UUID | None = None
 
     # Movement authority is only the human-selected endpoint, never a route/path policy.
@@ -98,8 +99,10 @@ class PlayerActionIntent(BaseModel):
             raise ValueError("an addressed actor belongs to a service action")
         if self.requested_inventory is not None and self.action_type != "service":
             raise ValueError("an addressed inventory request belongs to a service action")
+        if self.required_arrival_index is not None and self.required_location_id is not None:
+            raise ValueError("A local action can select only one location premise")
         if self.action_type == "movement":
-            if self.required_location_id is not None:
+            if self.required_location_id is not None or self.required_arrival_index is not None:
                 raise ValueError("a movement binds a destination, not a local action site")
             if not self.destination_location and self.return_to_action_index is None:
                 raise ValueError("movement intent requires destination_location")
@@ -205,7 +208,12 @@ class PlayerIntentContract(BaseModel):
 
     @model_validator(mode="after")
     def validate_response_target(self):
+        last_movement = None
         for index, action in enumerate(self.actions):
+            if action.required_arrival_index is not None and action.required_arrival_index != last_movement:
+                raise ValueError("Arrival must refer to the most recent preceding movement")
+            if action.action_type == "movement":
+                last_movement = index
             source = action.return_to_action_index
             if source is not None and (source >= index or self.actions[source].action_type != "movement"):
                 raise ValueError("A return must reference an earlier movement in this input")
