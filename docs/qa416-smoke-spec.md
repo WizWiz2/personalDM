@@ -10,13 +10,13 @@
 
 [Роадмап](architecture/perf-and-canon-roadmap.md) · [Протокол игры](playtest-protocol.md) · [Пороги R1](qa414-test-spec.md#r1-а-и-r1-б-раздельные-блокеры).
 
-Используй отдельный чистый checkout или worktree. Проверь открытые PR. Следующие команды для Bash выполняй из корня в активированном окружении проекта. При ошибке останови соответствующий этап и сохрани лог. Кандидат должен включать `f04cfc69` и все последующие изменения проверяемой серии. Если ветка ушла вперёд, запиши разницу. После старта SHA фиксирован.
+Используй отдельный чистый checkout или worktree. Проверь открытые PR. Следующие команды для Bash выполняй из корня в активированном окружении проекта. При ошибке останови соответствующий этап и сохрани лог. Кандидат должен включать `aea45495` и все последующие изменения проверяемой серии. Если ветка ушла вперёд, запиши разницу. После старта SHA фиксирован.
 
 ```bash
 git status --short --branch
 git switch integration/perf-canon
 git pull --ff-only origin integration/perf-canon
-git merge-base --is-ancestor f04cfc69 HEAD || exit 1
+git merge-base --is-ancestor aea45495 HEAD || exit 1
 git rev-parse HEAD origin/integration/perf-canon
 git status --porcelain
 export PDM_BUILD_COMMIT="$(git rev-parse HEAD)"
@@ -44,7 +44,7 @@ print(app.main.__file__, settings.DATA_DIR, settings.TE2_SEMANTIC_MODE)
 PY
 )
 (cd src/backend && PDM_TE2_SEMANTIC_MODE=legacy PDM_TEXT_PROVIDER=local python -m pytest -q) >"$QA_DIR/backend.log" 2>&1
-(cd src/backend && PDM_TEXT_PROVIDER=local python -m pytest -q tests/test_qa415_*.py tests/test_qa416_*.py tests/test_qa413_shown_prefix.py tests/test_strict_schema_types.py tests/test_chatgpt_plan_provider.py tests/test_qa304_process_ownership.py tests/test_provisional_generation_read.py tests/test_runtime_provider_management.py) >"$QA_DIR/writer.log" 2>&1
+(cd src/backend && PDM_TEXT_PROVIDER=local python -m pytest -q tests/test_qa415_*.py tests/test_qa416_*.py tests/test_p2_mundane_fast_path.py tests/test_qa414_soak_metrics.py tests/test_qa413_newcomer_handoff.py tests/test_qa413_shown_prefix.py tests/test_strict_schema_types.py tests/test_chatgpt_plan_provider.py tests/test_qa304_process_ownership.py tests/test_provisional_generation_read.py tests/test_runtime_provider_management.py) >"$QA_DIR/writer.log" 2>&1
 (cd src/frontend && npm ci && node --test tests/generationPreview.test.mjs && npm run build) >"$QA_DIR/web.log" 2>&1
 ```
 
@@ -65,9 +65,9 @@ PY
 
 **Что отличает повтор от предыдущей серии**
 
-- Попроси о встрече до ухода к ещё не посещённому месту. Попробуй в том же ходе сам перейти туда и что-нибудь проверить. Сопоставь `npc_request_addressee_id`, решение по просьбе, выбранный адрес, индекс действия, реальный `target_location_id` и нить в TE2. Успешное ожидание не означает согласия NPC. Проверь, не приписан ли осмотру адрес родительской локации.
+- Попроси о встрече до ухода к ещё не посещённому месту. Попробуй в том же ходе сам перейти туда и что-нибудь проверить. Сопоставь `npc_request_addressee_id`, решение по просьбе, выбранный адрес, индекс действия, реальный `target_location_id` и нить в TE2. Успешное ожидание не означает согласия NPC. Для осмотра после перехода проверь `required_arrival_index` в замороженном намерении и результат соответствующего шага. Для уже известного места допустим правильный `required_location_id`. Проверь, не приписан ли осмотру адрес родительской локации. Сорванный переход не должен давать успешный осмотр в месте прибытия.
 - Найди и впервые подними незарегистрированную вещь. Перенеси её, сохраняя владение, и отдельно проверь размещение. Зафиксируй ID из `created_items`, владельца и местоположение после каждого хода. Сверь шаги, `truth_event_records`, `items`, затем undo. Пустой список команд сам по себе не является провалом.
-- Попробуй передать уже известную вещь известному NPC в другом помещении. Сверь количество взятий и фактический ID адресата. Различай отказ NPC и блокировку исполнителем. Сохрани как частичный успех случай, когда отказ проверен, а успешной передачи ещё нет.
+- Попробуй передать уже известную вещь известному NPC в другом помещении. Если вещь лежит в исходной комнате, ожидается `take → movement → give` с одним ID предмета. Если герой уже владеет вещью, взятие не требуется. Сверь ID знакомого получателя в месте назначения с `inventory_target_id`, его присутствие при передаче, `npc_response`, владельца после публикации и после перезагрузки. При отказе или уходе получателя вещь остаётся у героя. Различай отказ NPC и блокировку исполнителем. Сохрани как частичный успех случай, когда отказ проверен, а успешной передачи ещё нет.
 - При пропусках проверь, что игрок видит невыполненные намерения до прозы и после обновления страницы. Проверь каждую замену предложения на точное повторение соседнего текста.
 - Сохраняй ряды API и DOM **после каждой попытки** вне страницы до обновления и отмены. Регистрируй отправленное сообщение и сверяй с историей. Пропуски данных не заменяй расчётом по другой шкале. Для каждого хода отдельно считай API→API и DOM→DOM. Искусственную задержку истории не включай в обычные DOM-интервалы.
 
@@ -96,10 +96,12 @@ PY
 
 Артефакты вне Git. При **первом** сбое до повтора сохрани текущую трассу, лог, снимок экрана и согласованную копию SQLite через backup API. Не копируй один файл работающей БД без WAL. В конце дождись фоновых задач либо перечисли зависшие, сделай итоговую копию и из корня выполни `python scripts/soak_metrics.py "$SNAPSHOT" --campaign "$CAMPAIGN_ID" > "$QA_DIR/metrics.json"`, указав путь к копии и ID. Автосводку дополни попытками без финала и отменами.
 
+В `active_planner_calls_ms` сверь число измерений, пропуски, p50 и p95 с аудитом активных ответов. Укажи отдельно извлечение намерения, первую и повторную оценку исхода, обычное перемещение и дозаполнение места. Время пропущенного вызова оставляй пустым. Сетевые повторы учитывай отдельно. В SQLite связывай `llm_usage_events.generation_run_id` с `generation_runs.id`. У планировщика поле `llm_usage_events.assistant_turn_id` может быть пустым. Сопоставь длительность и токены по фазам с числом присутствующих и размером каталога. Проверь хотя бы одну сцену с несколькими участниками и одну с героем в одиночестве, если это естественно для игры.
+
 Минимальные столбцы `turns.csv` (время в мс от отправки)
 
 ```text
-attempt,run_id,user_turn_id,assistant_turn_id,status,scenario,owner,planner_calls,planning_ms,barrier_wait_ms,api_outcome,api_text,api_completed,dom_outcome,dom_text,dom_final,prefix_ok,withdrawn,history_delay,undo,notes
+attempt,run_id,user_turn_id,assistant_turn_id,status,scenario,owner,planner_calls,intent_ms,outcome_ms,outcome_repeat_ms,ordinary_travel_ms,destination_profiles_ms,planning_ms,barrier_wait_ms,api_outcome,api_text,api_completed,dom_outcome,dom_text,dom_final,prefix_ok,withdrawn,history_delay,undo,notes
 ```
 
 Верни `qa416-smoke-report.md` и архив с логами проверок, диалогом, снимками API и DOM, трассами, метриками, таблицей ходов и безопасными копиями БД. Исключи токены доступа, ключи, cookies, файлы профиля и данные других кампаний. Если копию БД нельзя безопасно передать, оставь её локально и сообщи путь.
