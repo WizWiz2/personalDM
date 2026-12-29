@@ -76,3 +76,22 @@ async def test_soak_includes_background_retries_and_keeps_unknown_cost(file_db, 
     assert report["outcome_paths"] == {"pending_choice": 1}
     assert report["timings"]["barrier_wait_ms"]["p50"] == 12
     assert report["jobs"]["memory_scribe"] == {"completed": 1}
+
+
+def test_soak_separates_planner_phases_and_reports_missing_durations():
+    performance = runpy.run_path(str(Path(__file__).resolve().parents[3] / "scripts/soak_metrics.py"))["_performance"]
+    audit = {
+        "intent_audit": [{"phase": "intent_generation", "telemetry": {"duration_ms": 80}},
+                         {"phase": "semantic_ownership"}],
+        "outcome_audit": [{"phase": "outcome", "telemetry": {"duration_ms": 70}},
+                          {"phase": "outcome", "telemetry": {"duration_ms": 30}},
+                          {"phase": "destination_profiles"}],
+    }
+    turns = [{"context_snapshot": json.dumps({"turn_planner": {"telemetry": audit}})},
+             {"context_snapshot": "{}"}]
+    assert performance(turns, [], [])["active_planner_calls_ms"] == {
+        "intent_generation": {"n": 1, "missing": 0, "p50": 80, "p95": 80},
+        "outcome": {"n": 1, "missing": 0, "p50": 70, "p95": 70},
+        "outcome_repeat": {"n": 1, "missing": 0, "p50": 30, "p95": 30},
+        "destination_profiles": {"n": 0, "missing": 1, "p50": None, "p95": None},
+    }

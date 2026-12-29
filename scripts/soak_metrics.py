@@ -15,10 +15,36 @@ def _cost(events):
     return sum(values) if values and None not in values else None
 
 
+def _planner_calls(audit):
+    """Provider calls within one active turn. A second resolution is not a network retry."""
+    resolved = False
+    for key in ("intent_audit", "outcome_audit"):
+        for entry in audit.get(key) or []:
+            if not isinstance(entry, dict):
+                continue
+            phase = entry.get("phase")
+            if phase not in ("intent_generation", "ordinary_travel", "outcome", "destination_profiles"):
+                continue
+            if phase == "outcome":
+                if resolved:
+                    phase = "outcome_repeat"
+                resolved = True
+            telemetry = entry.get("telemetry")
+            yield phase, telemetry.get("duration_ms") if isinstance(telemetry, dict) else None
+
+
+def _distribution(measurements):
+    values = sorted(v for v in measurements if type(v) in (int, float) and v >= 0)
+    return {"n": len(values), "missing": len(measurements) - len(values),
+            "p50": median(values) if values else None,
+            "p95": values[ceil(.95 * len(values)) - 1] if values else None}
+
+
 def _performance(turns, usage, jobs):
     paths, initial_paths = Counter(), Counter()
     phases = defaultdict(list)
     previews = Counter()
+    planner_calls = defaultdict(list)
     for turn in turns:
         try:
             snapshot = json.loads(turn["context_snapshot"] or "{}")
@@ -34,6 +60,8 @@ def _performance(turns, usage, jobs):
                 previews["unmeasured"] += 1
         planner = snapshot.get("turn_planner") or {}
         audit = planner.get("telemetry") or {}
+        for phase, duration in _planner_calls(audit):
+            planner_calls[phase].append(duration)
         owner = audit.get("outcome_owner") or "unknown"
         paths[owner] += 1
         initial_paths[audit.get("initial_outcome_owner") or owner] += 1
@@ -63,6 +91,7 @@ def _performance(turns, usage, jobs):
             "missing_durations": sum(call["duration_ms"] is None for call in calls),
         }
     return {"outcome_paths": dict(paths), "initial_paths": dict(initial_paths),
+            "active_planner_calls_ms": {k: _distribution(v) for k, v in planner_calls.items()},
             "server_preview": dict(previews), "timings": timings, "roles": roles, "jobs": dict(by_job)}
 
 

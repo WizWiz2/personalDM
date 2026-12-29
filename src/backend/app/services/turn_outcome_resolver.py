@@ -1786,6 +1786,7 @@ class TurnOutcomeResolver:
         self.audit.append(
             {
                 "phase": "ordinary_travel",
+                "telemetry": {"duration_ms": self._provider.last_telemetry.get("duration_ms")},
                 "draft": draft.model_dump(mode="json"),
                 "decision": decision.model_dump(mode="json"),
             }
@@ -2177,6 +2178,8 @@ class TurnOutcomeResolver:
             {"action_index": item.action_index, "destination": item.destination, "from": item.origin}
             for item in missing
         ]
+        # A local schema error must not inherit the previous outcome's duration.
+        self._provider.last_telemetry = {}
         try:
             response_model = _profile_wire_model(
                 len(missing),
@@ -2211,6 +2214,7 @@ class TurnOutcomeResolver:
         except (LLMProviderError, ValueError, TypeError) as exc:
             self.audit.append({
                 "phase": "destination_profiles", "status": "unavailable",
+                "telemetry": {"duration_ms": self._provider.last_telemetry.get("duration_ms")},
                 "requests": requests, "error": str(exc)[:500],
             })
             return decision
@@ -2222,6 +2226,7 @@ class TurnOutcomeResolver:
             outcomes[index].destination = patch
         self.audit.append({
             "phase": "destination_profiles", "requests": requests,
+            "telemetry": {"duration_ms": self._provider.last_telemetry.get("duration_ms")},
             "patches": {index: patch.model_dump() for index, patch in by_index.items()},
         })
         return enriched

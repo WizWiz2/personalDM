@@ -29,6 +29,7 @@ class Router:
 
     async def generate_json(self, *args, response_model, **kwargs):
         self.calls += 1
+        args[0].last_telemetry = {"duration_ms": 25 * self.calls}
         data = self.draft if self.calls == 1 else {"patches": [{"action_index": 0, **HALLWAY}]}
         return response_model.model_validate(data).model_dump(mode="json")
 
@@ -64,6 +65,7 @@ async def test_new_place_is_compiled_and_executed_without_a_separate_profile_req
         assert step.transition.destination_resident_role == STUDIO["resident_role"]
         assert router.calls == 1
         assert len(telemetry["outcome_audit"]) == 1
+        assert telemetry["outcome_audit"][0]["telemetry"]["duration_ms"] == 25
         user = await TurnRepository(session).create(cid, TurnCreate(role="user", content=contract.summary, scene_id=scene))
         report = await ActionSequenceExecutor(session).execute(cid, scene, user.id, plan.action_sequence)
         assert report.steps[0].status == "completed"
@@ -89,6 +91,7 @@ async def test_only_the_malformed_profile_is_retried_and_index_binding_survives_
     repaired = await resolver.enrich_destination_profiles(SimpleNamespace(), contract.summary, decision, missing)
     assert {o.action_index: o.destination.name for o in repaired.action_outcomes} == {0: "Галерея", 1: "Мастерская"}
     assert router.calls == 2
+    assert [a["telemetry"]["duration_ms"] for a in resolver.audit] == [25, 50]
 
 
 @pytest.mark.asyncio
