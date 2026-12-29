@@ -215,6 +215,8 @@ produced_item_ordinal values select the corresponding zero-based artifact within
 An introduction describes the object's state immediately AFTER ITS SOURCE action, not the final
 state after later moves or inventory actions. Subsequent frozen produced_item_action_index
 references operate on that same object in sequence. Never create it again for its later placement.
+A successful item_pickup introduces exactly one newly found item at that action index with
+owned_by_player=true. Later placement and transfer use its original index. If unavailable, block.
 expected_effect=item_creation requires a complete item_introductions entry at that successful
 source index. expected_effect=item_change requires item_property_changes for the existing subject.
 Use stable property_name keys (reuse the keys in item_states.properties) and the resulting value.
@@ -1316,6 +1318,10 @@ def _outcome_wire_model(
             for index, effect in (required_effects or {}).items():
                 if outcomes.get(index) is None or outcomes[index].resolution != "auto_success":
                     continue
+                if effect == "item_pickup":
+                    found = [item for item in self.item_introductions if item.after_action_index == index]
+                    if len(found) != 1 or not found[0].owned_by_player or found[0].taken_from_item_id or found[0].copy_of_item_id:
+                        raise ValueError("A successful first pickup needs exactly one newly held item")
                 if effect == "item_creation" and not any(item.after_action_index == index for item in self.item_introductions):
                     raise ValueError("Successful artifact creation requires a typed introduction at its source index")
             for source, count in (required_artifact_counts or {}).items():

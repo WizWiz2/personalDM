@@ -123,7 +123,9 @@ named_absent_people: the nominative personal name of each person the input speak
 who is not among the physically present characters; [] when none.
 Retain every committed return journey, including one expressed by the final placement of an
 object back in the original room. It is a separate travel action, not permission for remote placement.
-For a later inventory action on an artifact created earlier in THIS input, use
+For the first physical pickup of a single unregistered object use item_pickup. A sighting
+alone is not a pickup. For a registered object always use inventory take by ID.
+For a later inventory action on an object picked up this way or created earlier in THIS input, use
 produced_item_action_index of its creation action, with item_id=null. Select produced_item_ordinal
 (zero-based) to distinguish the first/second/etc. artifact of that action, in creation order.
 An item made on an earlier turn is an existing registered item: use its item_id, never produced_*.
@@ -171,7 +173,7 @@ class PlayerActionIntentDraft(BaseModel):
     action_type: IntentActionType = "other"
     actor_role: Literal["speaker", "addressee"] = "speaker"
     requested_actor_id: str | None = None
-    expected_effect: Literal["ordinary", "item_creation", "item_change", "item_read", "presence_check", "fetch_person"] = "ordinary"
+    expected_effect: Literal["ordinary", "item_creation", "item_pickup", "item_change", "item_read", "presence_check", "fetch_person"] = "ordinary"
     intent: str = Field(min_length=2, max_length=500)
     destination_location: str | None = None
     return_to_action_index: int | None = Field(default=None, ge=0, le=7)
@@ -310,6 +312,14 @@ class _LocalActionWire(_ActionWire):
     expected_effect: Literal["ordinary", "item_creation", "presence_check", "fetch_person"]
 
 
+class _PickupWire(_ActionWire):
+    """First acquisition, before an object has an item ID. Never a registered transfer."""
+    action_type: Literal["interaction"]
+    spatial_effect: Literal["local"]
+    expected_effect: Literal["item_pickup"]
+    subject_item_id: None = None
+
+
 class _PropertyActionWire(_LocalActionWire):
     """Changing or reading an item is an act on that existing item: its ID is required by schema."""
     subject_item_id: UUID
@@ -346,7 +356,7 @@ class _IntentWire(PlayerIntentContractDraft):
     # Conditional requirements belong in the model-facing schema: a movement needs a destination,
     # and a transfer needs an item and recipient. Keep the permissive draft for legacy normalization.
     actions: list[_MovementWire | _SequenceReturnWire | _InventoryWire | _GiveWire | _ProducedInventoryWire | _TimeWire | _LocalActionWire
-                  | _PropertyActionWire | _SpeechWire | _DelegatedWire] = (
+                  | _PickupWire | _PropertyActionWire | _SpeechWire | _DelegatedWire] = (
         Field(max_length=8)
     )
 
@@ -359,11 +369,14 @@ class _IntentWire(PlayerIntentContractDraft):
             ):
                 raise ValueError("A return must reference an earlier movement in this input")
             source = getattr(action, "produced_item_action_index", None)
-            if source is not None and (
-                source >= index or getattr(self.actions[source], "expected_effect", None) != "item_creation"
-            ):
-                raise ValueError("A produced item needs an earlier creation action in THIS input; "
+            if source is None:
+                continue
+            effect = getattr(self.actions[source], "expected_effect", None) if source < index else None
+            if effect not in {"item_creation", "item_pickup"}:
+                raise ValueError("A produced item needs an earlier creation or first pickup in THIS input; "
                                  "use the registered item_id for artifacts from previous turns")
+            if effect == "item_pickup" and action.produced_item_ordinal != 0:
+                raise ValueError("A first pickup identifies a single object")
         return self
 
 
@@ -484,6 +497,8 @@ def _intent_wire_model(context_messages: list[ChatMessage], references: dict[str
                  else (Literal[tuple(sorted(people))], ...))
         variants = [v if "Give" in v.__name__ else create_model(v.__name__, __base__=v, actor_id=actor)
                     for v in variants]
+    if controlled_id:
+        variants.append(create_model("PlayerPickup", __base__=_PickupWire, actor_id=(Literal[controlled_id], ...)))
     action_model = reduce(or_, variants)
 
     others = tuple(sorted(name for key, name in people.items() if key != controlled_id))
@@ -674,7 +689,7 @@ def normalize_intent_draft(
     fallback = _compact(player_input)
     summary = _compact(draft.summary) or fallback
     # A typed errand is a request with a world result, never a mere question (replay16 k2).
-    errand = any(action.expected_effect in {"fetch_person", "item_creation", "item_change", "item_read"}
+    errand = any(action.expected_effect in {"fetch_person", "item_creation", "item_pickup", "item_change", "item_read"}
                  for action in draft.actions)
     source_actions = [] if draft.information_request_only and not errand else list(draft.actions)
     requests = {}

@@ -54,7 +54,7 @@ class PlayerActionIntent(BaseModel):
     subject_item_id: UUID | None = None
     requested_inventory: RequestedInventoryAction | None = None
     requested_actor_id: UUID | None = None
-    expected_effect: Literal["ordinary", "item_creation", "item_change", "item_read", "presence_check", "fetch_person"] = "ordinary"
+    expected_effect: Literal["ordinary", "item_creation", "item_pickup", "item_change", "item_read", "presence_check", "fetch_person"] = "ordinary"
 
     # A local action can presuppose a place without authorizing a trip.
     required_location_id: UUID | None = None
@@ -86,6 +86,10 @@ class PlayerActionIntent(BaseModel):
 
     @model_validator(mode="after")
     def validate_domain_fields(self):
+        if self.expected_effect == "item_pickup" and (
+            self.action_type != "interaction" or self.subject_item_id is not None or self.requested_actor_id
+        ):
+            raise ValueError("First pickup requires an unregistered object and the player as actor")
         if self.observed_location_id and self.action_type != "observation":
             raise ValueError("Only an observation can select a distant location")
         if self.expected_effect in {"item_change", "item_read"} and self.subject_item_id is None and self.item_id is None:
