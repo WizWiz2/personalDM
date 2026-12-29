@@ -26,7 +26,7 @@ from app.db.tables import (
 from app.models.character import CharacterCreate
 from app.models.entity import EntityCreate, EntityType
 from app.models.location import LocationCreate
-from app.models.turn_authority import TurnAuthority
+from app.models.turn_authority import MeetingCommitment, NewPlaceMeeting, TurnAuthority
 from app.services.action_item_creation import check_unit_sources, return_units, take_units
 from app.services.entity_identity import identity_key
 from app.services.item_state_authority import load_item_states
@@ -89,6 +89,14 @@ class TurnOutcomeMaterializer:
         source_turn_id: UUID,
     ) -> MaterializedTurnOutcome:
         delta = await self._apply(authority, source_turn_id=source_turn_id)
+        # Bind the local address only to the introduction receipt, never to a homonym.
+        for thread in list(authority.opened_threads):
+            if isinstance(thread.meeting, NewPlaceMeeting):
+                if len(delta.introduced_place_ids) != 1:
+                    authority.opened_threads.remove(thread)
+                    continue
+                thread.meeting = MeetingCommitment(
+                    actor_id=thread.meeting.actor_id, location_id=delta.introduced_place_ids[0])
         # All physical effects (including deferred transfers) now share one final snapshot.
         states = await load_item_states(self._session, authority.campaign_id)
         authority.item_states = states
@@ -255,10 +263,12 @@ class TurnOutcomeMaterializer:
             occupied.add(key)
         place_ids = []
         places = LocationRepository(self._session)
-        taken = {identity_key(place.canonical_name) for place in await places.list_by_campaign(authority.campaign_id)
-                 if place.status != "inactive"}
+        # A conflicting display label among siblings cannot identify an existing place.
+        taken = {(p.parent_location_id, identity_key(p.canonical_name))
+                 for p in await places.list_by_campaign(authority.campaign_id)
+                 if p.status != "inactive"} if authority.allowed_new_places else set()
         for place in authority.allowed_new_places:
-            if identity_key(place.canonical_name) not in taken:  # a known name is that known place
+            if (place.parent_location_id, identity_key(place.canonical_name)) not in taken:
                 place_ids.append((await places.create(authority.campaign_id, LocationCreate(
                     canonical_name=place.canonical_name, description=place.profile,
                     parent_location_id=place.parent_location_id,

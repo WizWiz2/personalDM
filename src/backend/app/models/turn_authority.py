@@ -138,11 +138,18 @@ class MeetingCommitment(BaseModel):
     location_id: UUID
 
 
+class NewPlaceMeeting(BaseModel):
+    """Planning only. The sole introduction of this turn must produce a fresh location ID."""
+    model_config = ConfigDict(extra="forbid")
+    actor_id: UUID
+    location_id: Literal["new_place"]
+
+
 class OpenedThread(ActionEffect):
     """A new directorial thread this outcome leaves open. Not a world fact: prose cannot contradict it."""
     summary: str = Field(min_length=12, max_length=300)
     related_entity_ids: list[UUID] = Field(default_factory=list, max_length=4)
-    meeting: MeetingCommitment | None = None
+    meeting: MeetingCommitment | NewPlaceMeeting | None = None
 
 
 class FactSlotDefinition(BaseModel):

@@ -49,6 +49,7 @@ from app.models.turn_authority import (
     FactSlotDefinition,
     LocalNpcRef,
     MeetingCommitment,
+    NewPlaceMeeting,
     OpenedThread,
     RelationshipChange,
     PlannedItemIntroduction,
@@ -279,8 +280,10 @@ OPENED THREADS: when this outcome leaves a new unfinished agenda in the world (a
 made, an errand, a threat that now hangs, a question someone will pursue), type at most one in
 opened_threads: a one-sentence summary and the cast IDs it concerns. It is a directorial note for
 later world moves, not a fact. Never reopen a candidate thread; most turns open none ([]).
-For an agreed future meeting with the hero at a known place, open a thread with meeting
-(actor_id of the present NPC who agreed, location_id of the agreed place). A request alone is
+For an agreed future meeting with the hero, open a thread with meeting (actor_id of the
+present NPC who agreed, location_id of the agreed place). For a newly revealed address use
+new_place and supply its single place_introductions entry. Preserve the agreed timing or
+event in the summary. An accepted request also requires request_outcome. A request alone is
 not an agreement. Leave meeting null for other threads. A promise never authorizes movement.
 ONE CHANNEL PER CHANGE. A promise, errand or pending agreement is a thread (opened_threads).
 A bond between two people (a debt, an alliance, a rivalry) is a relationship (relationship_changes).
@@ -519,7 +522,7 @@ LOCAL_NPCS = get_args(LocalNpcRef)
 class OpenedThreadDraft(ActionEffect):
     summary: str = Field(min_length=12, max_length=300)
     related: list[str] = Field(default_factory=list, max_length=4)
-    meeting: MeetingCommitment | None = None
+    meeting: MeetingCommitment | NewPlaceMeeting | None = None
 
 
 class RelationshipChangeDraft(ActionEffect):
@@ -1088,9 +1091,10 @@ def _outcome_wire_model(
 
     # A thread concerns registered people by cast ID only; without a catalog it concerns nobody.
     actors = tuple(key for key in (known_cast or {}) if key in (present_ids or ()) and key != controlled_id)
+    meeting_places = known_places if movement_indices else (*known_places, "new_place")
     meeting = create_model(
         "BoundMeeting", __base__=MeetingCommitment,
-        actor_id=(Literal[actors], ...), location_id=(Literal[known_places], ...),
+        actor_id=(Literal[actors], ...), location_id=(Literal[meeting_places], ...),
     ) if actors and known_places else None
     opened_model = create_model(
         "BoundOpenedThread", __base__=OpenedThreadDraft, requires=dependencies,
