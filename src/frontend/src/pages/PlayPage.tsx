@@ -1,5 +1,6 @@
 ﻿import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
+import { generationPreview } from './generationPreview'
 import { api, readableError } from '../api/client'
 import {
   getGenerationTrace,
@@ -131,6 +132,11 @@ export function PlayPage() {
   const didInitialScroll = useRef(false)
 
   const busy = generation?.status === 'running'
+  const [lastPreview, setLastPreview] = useState<typeof generation>(null)
+  const preview = generationPreview(campaign.id, generation, lastPreview, turns)
+  useEffect(() => {
+    setLastPreview(previous => generationPreview(campaign.id, generation, previous, turns))
+  }, [campaign.id, generation, turns])
   const failedGeneration = generation
     && (generation.status === 'failed' || generation.status === 'cancelled')
     ? generation
@@ -548,14 +554,15 @@ export function PlayPage() {
                 {showMasterUndo && <button type="button" className="btn primary turn-undo" onClick={() => void undo()}><Icons.undo />Откатить последний ход мастера</button>}
               </article>
             })}
-            {busy && <article className={`turn dm thinking-turn ${generation?.user_turn_id === acceptedTurn?.id && acceptedTurn?.role === 'meta_user' ? 'meta' : ''}`}>
+            {preview && <article className={`turn dm thinking-turn ${generation?.user_turn_id === acceptedTurn?.id && acceptedTurn?.role === 'meta_user' ? 'meta' : ''}`}>
               <div className="turn-label">Мастер</div>
-              {generation?.provisional_text
-                ? <div className="turn-provisional">{generation.provisional_text}</div>
-                : generation?.provisional_outcome?.length
-                  ? <ul className="turn-outcome-preview">{generation.provisional_outcome.map((line, index) => <li key={index}>{line}</li>)}</ul>
-                  : null}
-              <div className="turn-thinking"><span /><span /><span /><em>{generationPhaseLabel[generation?.phase ?? ''] ?? 'обрабатывает ход…'}</em></div>
+              {!!preview.provisional_outcome?.length && (
+                <ul className="turn-outcome-preview" aria-label="Итог хода">
+                  {preview.provisional_outcome.map((line, index) => <li key={index}>{line}</li>)}
+                </ul>
+              )}
+              {preview.provisional_text && <div className="turn-provisional">{preview.provisional_text}</div>}
+              {busy && <div className="turn-thinking"><span /><span /><span /><em>{generationPhaseLabel[generation?.phase ?? ''] ?? 'обрабатывает ход…'}</em></div>}
             </article>}
             <div ref={bottomRef} />
           </div>
