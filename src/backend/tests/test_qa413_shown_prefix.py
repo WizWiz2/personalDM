@@ -192,3 +192,21 @@ async def test_a_stored_player_quote_cannot_return_as_a_new_npc_monologue(db_ses
     assert result.text == reply and result.beat is None
     assert len(narrator.calls) == 2
     assert shown and all(reply.startswith(prefix) for prefix in shown)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("edge", ["opening", "tail"])
+async def test_sentence_repair_that_only_echoes_a_neighbor_revalidates_the_join(db_session, monkeypatch, edge):
+    before = OPENING + " В комнате холодно."
+    after = "На столе лежит письмо."
+    original = _HeroRejectingRouter.generate_json
+
+    async def patch(self, provider, selection, messages, **kwargs):
+        if kwargs["response_model"].__name__ == "NarrationSentenceRepair":
+            return {"replacement": before if edge == "opening" else after}
+        return await original(self, provider, selection, messages, **kwargs)
+
+    monkeypatch.setattr(_HeroRejectingRouter, "generate_json", patch)
+    result, shown, _ = await _run(db_session, [before + " Рэт входит в комнату. " + after])
+    assert shown and all(result.text.startswith(part) for part in shown)
+    assert result.text == before + " " + after

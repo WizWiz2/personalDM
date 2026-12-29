@@ -134,6 +134,8 @@ class AuthorityNarrationPipeline:
             ):
                 continue
             overlap = left[start:]
+            if body == overlap and body.endswith((".", "!", "?", "…")):
+                return ""
             if body.startswith(overlap) and body[len(overlap):len(overlap) + 1].isspace():
                 body = body[len(overlap):].lstrip()
                 break
@@ -141,7 +143,7 @@ class AuthorityNarrationPipeline:
             if end < len(right) and not right[end].isspace():
                 continue
             if (right[end - 1] in ".!?…" and body.endswith(right[:end])
-                    and body[:-end].rstrip().endswith((".", "!", "?", "…"))):
+                    and (end == len(body) or body[:-end].rstrip().endswith((".", "!", "?", "…")))):
                 body = body[:-end].rstrip()
                 break
         return body
@@ -678,11 +680,11 @@ class AuthorityNarrationPipeline:
             except LLMProviderError as exc:
                 return await recover(f"{reason}; narrowed narrator failed: {exc}", attempts + 1, run)
             if opening:
-                text = f"{opening} {self._repair_body(text, opening)}"
+                text = f"{opening} {self._repair_body(text, opening)}".rstrip()
             if not (foreign_script_intrusions(text, script_references) or leaked_meta_lines(text)
                     or self._repeats(text, *history)):
                 result = await check_candidate(
-                    text, attempts + 1, (len(opening) + 1, len(text)) if opening else None)
+                    text, attempts + 1, (len(opening) + 1, len(text)) if opening and text != opening else None)
                 if result.verdict == "pass":
                     return await accepted(text, "repaired", attempts + 1, reason=reason,
                                           validation=result, narrowed=True)
@@ -805,16 +807,21 @@ class AuthorityNarrationPipeline:
                         diagnostic_reason="repair_narration",
                     )
                     if opening:
-                        repaired = f"{opening} {self._repair_body(repaired, opening)}"
+                        repaired = f"{opening} {self._repair_body(repaired, opening)}".rstrip()
                         # The opening already passed and was shown: only the continuation is judged.
-                        replaced_span = (len(opening) + 1, len(repaired))
+                        if repaired != opening:
+                            replaced_span = (len(opening) + 1, len(repaired))
                 if fragment:
                     before, _, after = draft.partition(fragment)
                     body = self._repair_body(replacement, before, after)
                     if body != replacement:
                         early_result = None  # validate the actual span after removing the echo
-                    repaired = before + body + after
-                    replaced_span = (len(before), len(before) + len(body))
+                    if body:
+                        repaired = before + body + after
+                        replaced_span = (len(before), len(before) + len(body))
+                    else:
+                        # The entire patch was context. Validate the joined candidate, never an empty span.
+                        repaired = before.rstrip() + after if after[:1].isspace() else before + after
             except (LLMProviderError, ValueError) as exc:
                 return await narrow(f"repair narrator failed: {type(exc).__name__}: {exc}", 1,
                                     opening=opening_of(draft))
