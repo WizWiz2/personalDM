@@ -475,8 +475,13 @@ class TurnIntentPlanningPipeline:
             len(contract.actions) == 1 and addressee_id is not None
             and contract.actions[0].requested_actor_id == addressee_id
         )
+        # Independent player acts do not erase an explicit request. Multiple NPC actions
+        # retain their own indexed replies rather than sharing a single speech decision.
+        separate_request = contract.npc_request_addressee_id == addressee_id and not any(
+            a.requested_actor_id or a.action_type == "movement" for a in contract.actions
+        )
         if decision is None and scene_id and addressee_id and contract.addressed_response_requested and (
-            not contract.actions or single_npc_action
+            not contract.actions or single_npc_action or separate_request
         ) and not (
             contract.pending_player_choice or contract.identity_reveal_requested
             or contract.time_advance or contract.world_state_question

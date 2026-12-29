@@ -81,3 +81,42 @@ async def test_meeting_binds_only_a_materialized_place_and_undo_retracts_both(fi
         assert (await session.get(Entity, str(address))).status == "inactive"
         assert not await session.scalar(select(WorldThread).where(
             WorldThread.campaign_id == str(cid), WorldThread.status == "open"))
+
+
+@pytest.mark.asyncio
+@pytest.mark.product_contract
+@pytest.mark.parametrize("answer", ["accepted", "refused"])
+async def test_mixed_inspection_preserves_the_addressed_npc_decision(file_db, answer):
+    """D7. A separate observation does not consume the speech addressee's request."""
+    from app.db.tables import Campaign
+    from app.services.turn_intent_pipeline import TurnIntentPlanningPipeline
+
+    async with file_db() as session:
+        cid, scene, npc, hall, pier = await _world(session)
+        await SceneRepository(session).add_participant(scene, npc)
+        hero = (await session.get(Campaign, str(cid))).player_character_id
+        text = f"Осматриваю засов и дверь. Йонас, {REQUEST}"
+        contract = PlayerIntentContract(
+            summary=text, npc_request_addressee_id=npc, addressed_character_id=npc,
+            addressed_response_requested=True, addressed_character_name="Йонас",
+            actions=[dict(action_type="observation", intent=item)
+                     for item in ("Осматриваю засов.", "Осматриваю дверь.")])
+        router = Router(request_outcome={"decision": answer}, response_speaker_name="Йонас",
+            action_outcomes=[dict(action_index=i, resolution="auto_success", safe_mundane=True,
+                                  observable_outcome=result) for i, result in enumerate(("Засов цел.", "Дверь открыта."))],
+            opened_threads=[dict(summary=AGREEMENT, meeting=dict(actor_id=str(npc), location_id="new_place"))],
+            place_introductions=[dict(place=f"new_in:{hall}", canonical_name="Комната ожидания",
+                                      profile="В зале за дверью есть комната со скамьями.")])
+        pipeline = TurnIntentPlanningPipeline(session, router)
+
+        async def interpret(*args, **kwargs):
+            return contract
+
+        pipeline._intent.interpret = interpret
+        plan, _ = await pipeline.plan(campaign_id=cid, user_input=text, selection=SimpleNamespace(),
+            context_messages=[ChatMessage(role="system", content=(
+                f"Controlled character: {hero}\nPhysically present characters: Ирма [id={hero}], Йонас [id={npc}]"))])
+        assert len(plan.action_sequence.steps) == 2
+        assert plan.addressed_response.speaker_id == npc
+        assert plan.addressed_response.request_outcome.decision == answer
+        assert len(plan.opened_threads) == int(answer == "accepted")
