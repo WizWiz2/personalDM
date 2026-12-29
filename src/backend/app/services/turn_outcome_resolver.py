@@ -8,6 +8,7 @@ from uuid import UUID
 
 from pydantic import (
     BaseModel,
+    BeforeValidator,
     ConfigDict,
     Field,
     ValidationError,
@@ -18,6 +19,7 @@ from pydantic import (
 )
 
 from pydantic_core import PydanticOmit
+from typing_extensions import TypeAliasType
 
 from app.services.llm_usage_tracker import record_decision
 from app.models.turn_information import Answer, InformationResult, Inquiry
@@ -263,13 +265,14 @@ service result is not physical evidence: every confirmed handoff requires an inv
 INDEPENDENT STORY (world_move): the world acts on its own, without player instruction,
 by developing one CURRENTLY ACTIVE WORLD THREAD named by thread_id (an
 active_conflict, unresolved_beat, tension, deadline, promise/errand or a known NPC goal).
-For EACH candidate thread return thread_reviews; evidence selects the E-number of the context/input line or the A-index of
-this draft's action outcome that shows the status. A stored intention/old scene note is only a
+Review EACH thread in thread_reviews. For active return just the evidence anchor, e.g. "E4"
+(context/input line) or "A0" (this draft's action result). For uncertainty return "uncertain".
+Only for resolved or superseded give an object with status, evidence anchor and requires. A stored intention/old scene note is only a
 candidate: check current custody, heard introductions, confirmations and completed acts. A
 mere description of someone's presence or an already completed event is not an unfinished agenda.
 Mark fulfilled conditions resolved, displaced assumptions superseded, uncertainty uncertain. Never
 revoke completed transfers or demand an already heard introduction. The quoted old goal is not
-proof it is still unfulfilled. If you cannot cite an anchor, use uncertain with null evidence.
+proof it is still unfulfilled. If you cannot cite an anchor, use "uncertain".
 A world_move may select only a thread reviewed active with evidence.
 For due_event, resolved means the scheduled milestone actually occurs in an action result
 this turn. Cite that A-index as evidence. This leaves world_move free for an independent beat.
@@ -1078,12 +1081,34 @@ def _outcome_wire_model(
     dependencies = (list[Literal[tuple(range(action_count))]] | None if action_count else type(None),
                     Field(default=None, max_length=8) if action_count else None)
 
+    def expand_review(value):
+        if value == "uncertain":
+            return {"status": "uncertain"}
+        if isinstance(value, str):
+            return {"status": "active", "evidence": value}
+        return value  # full decisions and previously recorded drafts
+
+    # Share a closed anchor catalog across both encodings and all threads with the same choices.
+    review_types = {}
+
     def review_model(source: str):
-        refs = [ref for ref, line in review_sources.items() if _compact(source) not in _compact(line)]
-        refs += [f"A{index}" for index in range(action_count)]
-        anchor = Literal[tuple(refs)] | None if refs else type(None)
-        return create_model("ThreadReview", requires=dependencies, status=(Literal["active", "resolved", "superseded", "uncertain"], ...),
-            evidence=(Annotated[anchor, WrapValidator(ignore_unbound_selection)], None))
+        refs = tuple(ref for ref, line in review_sources.items() if _compact(source) not in _compact(line))
+        refs += tuple(f"A{index}" for index in range(action_count))
+        if refs in review_types:
+            return review_types[refs]
+        index = len(review_types)
+        wire = Literal["uncertain"]
+        anchor = type(None)
+        if refs:
+            anchor = TypeAliasType(f"Evidence{index}", Literal[refs])
+            closure = create_model(f"ReviewChange{index}", requires=dependencies,
+                                   status=(Literal["resolved", "superseded"], ...), evidence=(anchor, ...))
+            wire = TypeAliasType(f"Review{index}", wire | anchor | closure)
+        review = create_model("ThreadReview", requires=dependencies,
+            status=(Literal["active", "resolved", "superseded", "uncertain"], ...),
+            evidence=(Annotated[anchor | None, WrapValidator(ignore_unbound_selection)], None))
+        review_types[refs] = Annotated[review, BeforeValidator(expand_review, json_schema_input_type=wire)]
+        return review_types[refs]
 
     reviews_model = create_model("WorldThreadReviews", __config__=ConfigDict(extra="forbid"),
         **{key: (review_model(thread["source"]), ...) for key, thread in thread_sources.items()}
