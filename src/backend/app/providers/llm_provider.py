@@ -62,6 +62,10 @@ class LLMProviderError(RuntimeError):
     """Raised when a provider request cannot produce a usable model response."""
 
 
+class LLMProviderSchemaError(LLMProviderError):
+    """The provider rejected the schema before generation. Repeating it cannot help."""
+
+
 class LLMProviderAuthenticationError(LLMProviderError):
     """Stored credentials require user repair before generation can resume."""
 
@@ -760,6 +764,8 @@ class LLMProvider:
                             "duration_ms": round((time.monotonic() - attempt_started) * 1000),
                         }
                     )
+                    if isinstance(exc, LLMProviderSchemaError):
+                        break
                     lowered = str(exc).casefold()
                     if "usage_limit" in lowered or "rate_limit" in lowered or "429" in lowered:
                         break
@@ -1114,9 +1120,14 @@ class LLMProvider:
             if response.status_code != 200:
                 error_body = await response.aread()
                 detail = error_body.decode(errors="replace")[:2000]
-                raise LLMProviderError(
-                    f"LLM returned HTTP {response.status_code}: {detail}"
-                )
+                message = f"LLM returned HTTP {response.status_code}: {detail}"
+                if response.status_code == 400:
+                    with suppress(ValueError):
+                        body = json.loads(error_body)
+                        error = body.get("error") if isinstance(body, dict) else None
+                        if isinstance(error, dict) and error.get("code") == "invalid_json_schema":
+                            raise LLMProviderSchemaError(message)
+                raise LLMProviderError(message)
             async for raw_line in response.aiter_lines():
                 if not raw_line:
                     continue

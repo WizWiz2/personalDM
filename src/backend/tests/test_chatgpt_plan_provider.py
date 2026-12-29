@@ -390,3 +390,25 @@ async def test_rejected_structured_responses_keep_usage_for_all_attempts(monkeyp
         )
     usage, attempts = _aggregate_usage(provider.last_telemetry)
     assert (attempts, usage["input_tokens"], usage["output_tokens"]) == (3, 36, 12)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("code, attempts", [("invalid_json_schema", 1), ("server_error", 3)])
+async def test_permanent_schema_error_is_recorded_once_but_transient_errors_retry(monkeypatch, code, attempts):
+    class Rejected(_FakeStreamResponse):
+        status_code = 400 if code == "invalid_json_schema" else 503
+
+        async def aread(self):
+            return json.dumps({"error": {"code": code, "param": "text.format.schema"}}).encode()
+
+    class Client(_ResponsesClient):
+        def stream(self, *args, **kwargs):
+            return Rejected([])
+
+    monkeypatch.setattr(llm_provider_module.httpx, "AsyncClient", Client)
+    provider = LLMProvider()
+    with pytest.raises(llm_provider_module.LLMProviderError, match=code):
+        await provider.generate_json([ChatMessage(role="user", content="Осмотр.")],
+                                     _chatgpt_config(), "test-token", response_model=_StructuredPayload)
+    assert provider.last_telemetry["status"] == "structured_error"
+    assert len(provider.last_telemetry["attempts"]) == attempts
