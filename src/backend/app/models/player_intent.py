@@ -179,6 +179,13 @@ class PlayerIntentContract(BaseModel):
     # People the human names who are not here: each becomes typed offscreen canon this turn.
     named_absent_people: list[str] = Field(default_factory=list, max_length=2)
 
+    @property
+    def new_destination_indices(self) -> tuple[int, ...]:
+        """Only explicit new destinations need a profile. A return reuses a departure ID."""
+        return tuple(i for i, action in enumerate(self.actions)
+                     if action.action_type == "movement" and action.destination_location_id is None
+                     and action.return_to_action_index is None)
+
     def outcome_input_json(self) -> str:
         """Compact transport to the resolver. Keep full snapshots for audit and replay."""
         return self.model_dump_json(exclude_defaults=True)
@@ -232,16 +239,18 @@ TurnResolution = Literal[
 DramaticMode = Literal["calm", "routine", "tense", "dangerous"]
 
 
-class DestinationProfilePatch(BaseModel):
+class DestinationProfile(BaseModel):
     model_config = ConfigDict(extra="forbid")
-
-    action_index: int = Field(ge=0, le=7)
     name: str = Field(min_length=2, max_length=120, description="The place's own nominative name.")
     # The place's typed resident slot (its ID is the location ID); role of who keeps it, or null.
     resident_role: str | None = Field(
         default=None, max_length=60, description="Role of the person who keeps this public place, or null."
     )
     profile: str = Field(min_length=80, max_length=1000)
+
+
+class DestinationProfilePatch(DestinationProfile):
+    action_index: int = Field(ge=0, le=7)
 
 
 class ActionOutcomeDecision(BaseModel):

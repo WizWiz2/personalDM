@@ -257,22 +257,25 @@ class ActionPlanCompiler:
         decision: TurnOutcomeDecision,
     ) -> list[MissingDestinationProfile]:
         """Every successful trip to a place not yet catalogued gets a generated name and profile."""
-        _scene_id, state, locations = await self._world(campaign_id)
-        names = {item.id: item.canonical_name for item in locations}
         outcome_by_index = self._outcome_map(contract, decision)
+        needed = {i for i in contract.new_destination_indices
+                  if outcome_by_index[i].resolution == "auto_success" and not outcome_by_index[i].destination}
+        if not needed:
+            return []
+        _, state, locations = await self._world(campaign_id)
+        names = {item.id: item.canonical_name for item in locations}
         origin = names.get(state.location_id)
         missing: list[MissingDestinationProfile] = []
+        origins = {}
         for index, action in enumerate(contract.actions):
             if action.action_type != "movement":
                 continue
-            outcome = outcome_by_index[index]
-            if (
-                outcome.resolution == "auto_success"
-                and action.destination_location_id is None
-                and not outcome.destination
-            ):
+            origins[index] = origin
+            if index in needed:
                 missing.append(MissingDestinationProfile(index, action.destination_location, origin))
-            origin = names.get(action.destination_location_id, action.destination_location)
+            if outcome_by_index[index].resolution == "auto_success":
+                origin = origins.get(action.return_to_action_index,
+                                     names.get(action.destination_location_id, action.destination_location))
         return missing
 
     async def _compile_movement(

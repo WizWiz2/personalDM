@@ -35,6 +35,7 @@ from app.models.player_intent import (
     ActionOutcomeDecision,
     RelationshipClaim,
     ActionResolution,
+    DestinationProfile,
     DestinationProfilePatch,
     DestinationProfilePatchSet,
     DramaticMode,
@@ -350,6 +351,40 @@ blocking_reason=null и evidence_quote=null. Если есть — назови 
 Не добавляй персонажей, диалог, эмоции героя или дополнительные действия.
 Верни OrdinaryTravelObstacles, ровно по одному элементу на каждый action_index.
 """
+
+
+def ignore_unbound_selection(value, handler):
+    # An invalid optional reference cannot grant authority or invalidate the outcome.
+    try:
+        return handler(value)
+    except ValidationError:
+        return None
+
+_INLINE_PROFILES = """
+For destination_profiles.step_N describe only the new destination of successful action N
+(zero-based). Use null for blocked or undecided steps. Give a stable physical profile in
+2-4 Russian sentences (at least 80 characters), no story events or new participants.
+"""
+
+
+def _with_profiles(model, indices: tuple[int, ...]):
+    if not indices:
+        return model
+    slot = Annotated[DestinationProfile | None, WrapValidator(ignore_unbound_selection)]
+    profiles = create_model("NewDestinations", __config__=ConfigDict(extra="forbid"),
+                            **{f"step_{i}": (slot, None) for i in indices})
+    return create_model(model.__name__, __base__=model,
+                        destination_profiles=(Annotated[profiles | None, WrapValidator(ignore_unbound_selection)], None))
+
+
+def _bind_profiles(draft, decision: TurnOutcomeDecision):
+    profiles = getattr(draft, "destination_profiles", None)
+    if profiles is None:
+        return
+    for result in decision.action_outcomes:
+        profile = getattr(profiles, f"step_{result.action_index}", None)
+        if profile and result.resolution == "auto_success":
+            result.destination = DestinationProfilePatch(action_index=result.action_index, **profile.model_dump())
 
 
 class TravelObstacleDraft(BaseModel):
@@ -1003,13 +1038,6 @@ def _outcome_wire_model(
         (1 if required_slot else 4 if remote_indices or resident_slots or not movement_indices or new_destination_contact else 0)
         if allow_introductions else 0
     )
-    def ignore_unbound_selection(value, handler):
-        # An invalid optional reference cannot grant authority or invalidate the outcome.
-        try:
-            return handler(value)
-        except ValidationError:
-            return None
-
     # The master's closed world-move kinds, minus kinds this turn's structure cannot carry.
     kinds = tuple(
         kind for kind in world_kinds
@@ -1692,7 +1720,8 @@ class TurnOutcomeResolver:
     async def _resolve_ordinary_travel(self, selection, context_messages, player_input, contract):
         """A travel-only decision cannot invent NPCs or confuse discovery with missing authority."""
         context = self._context(context_messages)
-        wire = _travel_wire_model(len(contract.actions), evidence=context + "\n" + player_input)
+        indices = contract.new_destination_indices
+        wire = _with_profiles(_travel_wire_model(len(contract.actions), evidence=context + "\n" + player_input), indices)
         with reason_scope("ordinary_travel_obstacles"):
             data = await self._router.generate_json(
                 self._provider,
@@ -1700,7 +1729,7 @@ class TurnOutcomeResolver:
                 [
                     ChatMessage(
                         role="system",
-                        content=_TRAVEL_PROMPT
+                        content=_TRAVEL_PROMPT + (_INLINE_PROFILES if indices else "")
                         + "\n[OUTPUT JSON SCHEMA]\n"
                         + model_schema_json(wire),
                     ),
@@ -1713,7 +1742,7 @@ class TurnOutcomeResolver:
                         + contract.outcome_input_json(),
                     ),
                 ],
-                max_tokens=700,
+                max_tokens=700 + 220 * len(indices),
                 temperature=0,
                 response_model=wire,
             )
@@ -1735,6 +1764,7 @@ class TurnOutcomeResolver:
                 )
             )
         decision = TurnOutcomeDecision(action_outcomes=outcomes, resolution="sequence")
+        _bind_profiles(draft, decision)
         self.audit.append(
             {
                 "phase": "ordinary_travel",
@@ -1896,6 +1926,8 @@ class TurnOutcomeResolver:
                 fact_slots=fact_slots,
                 relations=relations,
             )
+            indices = contract.new_destination_indices
+            response_model = _with_profiles(response_model, indices)
             response_contract = {
                 "response_requested": contract.addressed_response_requested,
                 "npc_request_addressee_id": str(contract.npc_request_addressee_id)
@@ -1931,7 +1963,7 @@ class TurnOutcomeResolver:
                     [
                         ChatMessage(
                             role="system",
-                            content=_OUTCOME_PROMPT
+                            content=_OUTCOME_PROMPT + (_INLINE_PROFILES if indices else "")
                             + (_INQUIRY_PROMPT if contract.inquiries else "")
                             + ("\nFor relationship_claims decide B0, B1, ... in order in relationship_changes. "
                                "Use null for disputed or unverified claims. A player assertion alone is no proof. "
@@ -1983,7 +2015,7 @@ class TurnOutcomeResolver:
                             ),
                         ),
                     ],
-                    max_tokens=1200 + 100 * len(threads) + 80 * len(contract.inquiries),
+                    max_tokens=1200 + 100 * len(threads) + 80 * len(contract.inquiries) + 220 * len(indices),
                     temperature=0.0,
                     response_model=response_model,
                 )
@@ -2015,6 +2047,7 @@ class TurnOutcomeResolver:
                 draft, contract, newcomer,
                 bound_response_speaker=bound_name,
             )
+            _bind_profiles(draft, decision)
             if (contract.addressed_character_id and existing_addressee
                     and decision.addressed_response is not None):
                 decision.addressed_response.speaker_id = contract.addressed_character_id
