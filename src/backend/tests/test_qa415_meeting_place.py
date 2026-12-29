@@ -36,15 +36,26 @@ async def test_meeting_binds_only_a_materialized_place_and_undo_retracts_both(fi
         contract = PlayerIntentContract(
             summary=REQUEST, addressed_response_requested=True, addressed_character_name="Йонас",
             addressed_character_id=actor, npc_request_addressee_id=actor)
+        from app.models.game_master import InitiativePolicy
+        from app.models.session_zero import SessionZeroUpdate
+        from app.services.session_zero_service import SessionZeroService
+        from app.services.world_momentum_service import WorldMomentumService
+        from tests.test_qa415_event_deadlines import DUE
+        await SessionZeroService(session).update(
+            cid, SessionZeroUpdate(custom_fields={"scheduled_deadlines": [DUE]}))
+        snapshot = await WorldMomentumService(session).snapshot(cid, scene)
+        [event] = snapshot["sources"]
         places = [] if case == "missing" else [dict(
             place=f"new_in:{hall}", canonical_name="Комната ожидания",
             profile="За дверью зала стоят узкие скамьи, над ними тикают часы.")]
         router = Router(request_outcome={"decision": "refused" if case == "refused" else "accepted"},
-            opened_threads=[dict(summary=AGREEMENT, meeting=dict(actor_id=str(actor), location_id="new_place"))],
+            thread_reviews={event["thread_id"]: "uncertain"},
+            opened_threads=[dict(summary=AGREEMENT, meeting=dict(
+                actor_id=str(actor), location_id="new_place", after_deadline_id=event["deadline_id"]))],
             place_introductions=places)
         decision = await TurnOutcomeResolver(router).resolve(
             SimpleNamespace(), [ChatMessage(role="system", content=f"Physically present characters: Йонас [id={actor}]")],
-            REQUEST, contract, request_speaker_id=actor, known_cast={str(actor): "Йонас"},
+            REQUEST, contract, initiative=(InitiativePolicy(), snapshot), request_speaker_id=actor, known_cast={str(actor): "Йонас"},
             known_places={str(hall): "Зал", str(pier): "Пристань", str(old.id): old.canonical_name})
         auth = await _authority(session, cid, scene, await ActionPlanCompiler(session).compile(cid, contract, decision))
         turns = TurnRepository(session)
@@ -72,6 +83,7 @@ async def test_meeting_binds_only_a_materialized_place_and_undo_retracts_both(fi
         if case != "new":
             assert thread is None
             return
+        assert thread.meeting_deadline_id == event["deadline_id"]
         assert (thread.meeting_actor_id, thread.meeting_location_id) == (str(actor), str(address))
         assert (await LocationRepository(session).get_by_id(address)).parent_location_id == hall
         assert await TurnUndoService(session).undo_last_pair(cid)

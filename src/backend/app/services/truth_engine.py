@@ -555,12 +555,13 @@ class WorldReducer:
             )
             if known != set(related):
                 raise ValueError("open_thread references entities outside this campaign")
-        actor_id = location_id = None
+        actor_id = location_id = deadline_id = None
         if payload.get("meeting") is not None:
             from app.models.turn_authority import MeetingCommitment
 
             meeting = MeetingCommitment.model_validate(payload["meeting"])
             actor_id, location_id = str(meeting.actor_id), str(meeting.location_id)
+            deadline_id = str(meeting.after_deadline_id) if meeting.after_deadline_id else None
             kinds = dict((await self._session.execute(
                 select(Entity.id, Entity.entity_type).where(
                     Entity.campaign_id == record.campaign_id, Entity.id.in_([actor_id, location_id])
@@ -579,7 +580,7 @@ class WorldReducer:
                 summary=summary,
                 status="open",
                 related_entity_ids_json=_json_dump(related),
-                meeting_actor_id=actor_id, meeting_location_id=location_id,
+                meeting_actor_id=actor_id, meeting_location_id=location_id, meeting_deadline_id=deadline_id,
                 opened_by_event_id=record.event_id,
                 last_event_id=record.event_id,
             )

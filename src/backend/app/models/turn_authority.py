@@ -136,6 +136,7 @@ class MeetingCommitment(BaseModel):
     model_config = ConfigDict(extra="forbid")
     actor_id: UUID
     location_id: UUID
+    after_deadline_id: UUID | None = None
 
 
 class NewPlaceMeeting(BaseModel):
@@ -143,6 +144,7 @@ class NewPlaceMeeting(BaseModel):
     model_config = ConfigDict(extra="forbid")
     actor_id: UUID
     location_id: Literal["new_place"]
+    after_deadline_id: UUID | None = None
 
 
 class OpenedThread(ActionEffect):

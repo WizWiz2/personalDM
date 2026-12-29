@@ -257,6 +257,7 @@ class WorldThread(Base):
     related_entity_ids_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
     meeting_actor_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     meeting_location_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    meeting_deadline_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     opened_by_event_id: Mapped[str] = mapped_column(
         String(36), ForeignKey("events.id", ondelete="RESTRICT"), nullable=False
     )

@@ -32,7 +32,7 @@ async def test_unversioned_preplacement_db_gets_backup_and_new_columns(tmp_path,
     await asyncio.to_thread(prepare_previous_leaf)
     await asyncio.to_thread(_migrate_sqlite)
     with sqlite3.connect(db) as conn:
-        assert conn.execute("SELECT version_num FROM alembic_version").fetchone()[0] == "f0ab7291ca63"
+        assert conn.execute("SELECT version_num FROM alembic_version").fetchone()[0] == "a064c987bf32"
         assert {"source_step_id", "item_id", "content"} <= {
             row[1] for row in conn.execute("PRAGMA table_info(item_content_disclosures)")
         }
@@ -68,6 +68,6 @@ async def test_startup_upgrade_preserves_application_warning_delivery(tmp_path, 
     llm_usage_tracker.logger.warning("trace after startup")
     assert (llm_usage_tracker.__name__, logging.WARNING, "trace after startup") in caplog.record_tuples
     with sqlite3.connect(db) as conn:
-        assert {"meeting_actor_id", "meeting_location_id"} <= {
+        assert {"meeting_actor_id", "meeting_location_id", "meeting_deadline_id"} <= {
             row[1] for row in conn.execute("PRAGMA table_info(world_threads)")
         }

@@ -285,8 +285,9 @@ opened_threads: a one-sentence summary and the cast IDs it concerns. It is a dir
 later world moves, not a fact. Never reopen a candidate thread; most turns open none ([]).
 For an agreed future meeting with the hero, open a thread with meeting (actor_id of the
 present NPC who agreed, location_id of the agreed place). For a newly revealed address use
-new_place and supply its single place_introductions entry. Preserve the agreed timing or
-event in the summary. An accepted request also requires request_outcome. A request alone is
+new_place and supply its single place_introductions entry. If the meeting depends on a
+scheduled due_event, set after_deadline_id to its deadline_id. Otherwise leave it null.
+A meeting waiting_for_deadline_id can be cancelled but cannot drive a move or be fulfilled. An accepted request also requires request_outcome. A request alone is
 not an agreement. Leave meeting null for other threads. A promise never authorizes movement.
 ONE CHANNEL PER CHANGE. A promise, errand or pending agreement is a thread (opened_threads).
 A bond between two people (a debt, an alliance, a rivalry) is a relationship (relationship_changes).
@@ -1018,7 +1019,9 @@ def _outcome_wire_model(
     # Variety: the world does not repeat its last kind while the master allows another.
     kinds = tuple(kind for kind in kinds if kind != last_world_kind) or kinds
     # Clock triggers belong to the executor. A world event has no free-text outcome to invent.
-    ordinary = tuple(k for k in (world_threads or {}) if not (thread_sources or {}).get(k, {}).get("deadline_id"))
+    ordinary = tuple(k for k in (world_threads or {})
+                     if not (thread_sources or {}).get(k, {}).get("deadline_id")
+                     and not (thread_sources or {}).get(k, {}).get("waiting_for_deadline_id"))
     events = tuple(k for k, item in (thread_sources or {}).items() if item.get("due_event"))
     move_options = []
     if events and "deadline" in world_kinds:
@@ -1117,9 +1120,11 @@ def _outcome_wire_model(
     # A thread concerns registered people by cast ID only; without a catalog it concerns nobody.
     actors = tuple(key for key in (known_cast or {}) if key in (present_ids or ()) and key != controlled_id)
     meeting_places = known_places if movement_indices else (*known_places, "new_place")
+    event_ids = tuple(thread_sources[k]["deadline_id"] for k in events if thread_sources[k].get("deadline_id"))
     meeting = create_model(
         "BoundMeeting", __base__=MeetingCommitment,
         actor_id=(Literal[actors], ...), location_id=(Literal[meeting_places], ...),
+        after_deadline_id=(Literal[event_ids] | None if event_ids else type(None), None),
     ) if actors and known_places else None
     opened_model = create_model(
         "BoundOpenedThread", __base__=OpenedThreadDraft, requires=dependencies,

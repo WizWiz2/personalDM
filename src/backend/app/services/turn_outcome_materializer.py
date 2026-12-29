@@ -96,7 +96,8 @@ class TurnOutcomeMaterializer:
                     authority.opened_threads.remove(thread)
                     continue
                 thread.meeting = MeetingCommitment(
-                    actor_id=thread.meeting.actor_id, location_id=delta.introduced_place_ids[0])
+                    actor_id=thread.meeting.actor_id, location_id=delta.introduced_place_ids[0],
+                    after_deadline_id=thread.meeting.after_deadline_id)
         # All physical effects (including deferred transfers) now share one final snapshot.
         states = await load_item_states(self._session, authority.campaign_id)
         authority.item_states = states

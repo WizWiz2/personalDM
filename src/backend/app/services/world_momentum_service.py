@@ -31,6 +31,16 @@ from app.db.tables import (
 )
 
 
+def _meeting_ready(campaign_id: UUID):
+    """Only active TE2 receipts release conditional meetings, including after rebuild or undo."""
+    occurred = select(func.json_extract(TruthEventRecord.payload_json, "$.deadline_id")).where(
+        TruthEventRecord.campaign_id == str(campaign_id),
+        TruthEventRecord.source_kind == "scheduled_world_event",
+        TruthEventRecord.status == "active",
+    )
+    return or_(WorldThread.meeting_deadline_id.is_(None), WorldThread.meeting_deadline_id.in_(occurred))
+
+
 def _distances_to(goal: str, incoming: dict[str, set[str]]) -> dict[str, int]:
     """Fewest directed, usable exits remaining. Cycles and dead ends cannot advance a meeting."""
     distance = {goal: 0}
@@ -142,12 +152,12 @@ class WorldMomentumService:
             ).correlate(WorldThread, Campaign).scalar_subquery()
         )
         rows = await self._session.execute(
-            select(WorldThread.id, WorldThread.meeting_actor_id, present)
+            select(WorldThread.id, WorldThread.meeting_actor_id, present, _meeting_ready(campaign_id))
             .join(Campaign, Campaign.id == WorldThread.campaign_id)
             .where(WorldThread.campaign_id == str(campaign_id), WorldThread.id.in_(ids),
                    WorldThread.status.not_in(CLOSED_THREAD_STATUSES))
         )
-        available = {tid: (actor, count) for tid, actor, count in rows}
+        available = {tid: (actor, count, ready) for tid, actor, count, ready in rows}
         accepted = []
         for review in reviews:
             if not review.thread_id:
@@ -156,8 +166,8 @@ class WorldMomentumService:
             match = available.get(str(review.thread_id))
             if match is None:
                 continue
-            actor, count = match
-            if actor and (actor != str(review.actor_id) or (review.status == "resolved" and count != 2)):
+            actor, count, ready = match
+            if actor and (actor != str(review.actor_id) or (review.status == "resolved" and (not ready or count != 2))):
                 continue
             del available[str(review.thread_id)]
             accepted.append(review)
@@ -205,8 +215,9 @@ class WorldMomentumService:
         )
         current_scene = await SceneRepository(self._session).get_by_id(scene_id)
         current_place_id = str(current_scene.location_id) if current_scene and current_scene.location_id else None
-        for thread, actor_name, origin, actor_status in (await self._session.execute(
-            select(WorldThread, Entity.canonical_name, Character.current_location_id, Entity.status)
+        for thread, actor_name, origin, actor_status, ready in (await self._session.execute(
+            select(WorldThread, Entity.canonical_name, Character.current_location_id, Entity.status,
+                   _meeting_ready(campaign_id))
             .outerjoin(Entity, Entity.id == WorldThread.meeting_actor_id)
             .outerjoin(Character, Character.entity_id == Entity.id)
             .where(
@@ -231,6 +242,7 @@ class WorldMomentumService:
                 "actor_location_id": origin,
                 "offscreen": bool(origin and origin != current_place_id),
                 **({"meeting_location_id": thread.meeting_location_id} if thread.meeting_location_id else {}),
+                **({"waiting_for_deadline_id": thread.meeting_deadline_id} if not ready else {}),
                 "te2_thread_id": thread.id,
             })
 
@@ -316,7 +328,7 @@ class WorldMomentumService:
             item.get("te2_thread_id") or item.get("deadline_id") or (item["source"].casefold(), item["actor_id"]): item
             for item in items if item["source"].strip()
         }.values())[:self.MAX_THREAD_SOURCES]
-        await self._offer_routes(campaign_id, sources)
+        await self._offer_routes(campaign_id, [s for s in sources if not s.get("waiting_for_deadline_id")])
         return sources
 
     async def _offer_routes(self, campaign_id: UUID, sources: list[dict]) -> None:

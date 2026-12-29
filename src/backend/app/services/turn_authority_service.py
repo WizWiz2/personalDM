@@ -147,7 +147,7 @@ class TurnAuthorityService:
             else:
                 matches = [
                     source for source in await momentum.threads(campaign_id, effective_scene_id)
-                    if not source.get("deadline_id")
+                    if not source.get("deadline_id") and not source.get("waiting_for_deadline_id")
                     and (source.get("te2_thread_id") == str(candidate.thread_id)
                          if candidate.thread_id else
                          not source.get("meeting_location_id")
