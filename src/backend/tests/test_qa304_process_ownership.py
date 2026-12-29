@@ -81,7 +81,7 @@ with campaign_process_lease(bind, sys.argv[2]):
         stderr=asyncio.subprocess.PIPE,
     )
     try:
-        assert await asyncio.wait_for(process.stdout.readline(), 10) == b"owned\n"
+        assert await asyncio.wait_for(process.stdout.readline(), 10) in (b"owned\n", b"owned\r\n")
         with pytest.raises(GenerationAlreadyRunningError), campaign_process_lease(
             file_db.second_engine().kw["bind"], cid,
         ):
