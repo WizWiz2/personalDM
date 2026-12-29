@@ -44,7 +44,7 @@ from app.services.turn_outcome_resolver import (
     solo_physical_presence,
 )
 from app.services.turn_planner import ActionSequencePlan, PlanContractError, TurnPlanningError
-from app.services.world_momentum_service import WorldMomentumService
+from app.services.world_momentum_service import WorldMomentumService, initiative_input
 
 _INSTALLED = False
 
@@ -389,7 +389,7 @@ class TurnIntentPlanningPipeline:
             first = world_context[0]
             source_context = (
                 "\n[PERSISTED WORLD THREAD CANDIDATES — revalidate current conditions]\n"
-                + json.dumps(momentum, ensure_ascii=False)
+                + json.dumps(initiative_input(momentum), ensure_ascii=False, separators=(",", ":"))
                 + "\nA world_move names one of these threads by thread_id; its source "
                   "and actor come from the thread. Old goals are candidates, never proof that a "
                   "condition remains unmet. Review each against current state first. An absent NPC acts only at their "

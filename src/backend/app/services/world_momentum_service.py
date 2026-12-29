@@ -31,6 +31,25 @@ from app.db.tables import (
 )
 
 
+def initiative_input(snapshot: dict) -> dict:
+    """Send each scheduled consequence once. Keep the complete snapshot for authority and audit."""
+    view = dict(snapshot)
+    schedule = {d["deadline_id"]: d for d in view.pop("scheduled_deadlines", ())}
+    sources = []
+    for item in snapshot["sources"]:
+        deadline = schedule.pop(item.get("deadline_id"), {})
+        sources.append({k: v for k, v in (deadline | item).items() if v is not None})
+    view["sources"] = sources
+    if schedule:  # preserve any entries beyond the candidate cap
+        view["scheduled_deadlines"] = list(schedule.values())
+    due = view.pop("automatic_deadline", None)
+    if due and due.get("deadline_id"):
+        view["automatic_deadline_id"] = due["deadline_id"]
+    elif due:
+        view["automatic_deadline"] = due
+    return view
+
+
 def _meeting_ready(campaign_id: UUID):
     """Only active TE2 receipts release conditional meetings, including after rebuild or undo."""
     occurred = select(func.json_extract(TruthEventRecord.payload_json, "$.deadline_id")).where(
