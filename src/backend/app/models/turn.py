@@ -4,7 +4,7 @@ from uuid import UUID
 
 from pydantic import AliasPath, BaseModel, ConfigDict, Field, computed_field, model_validator
 
-from app.models.turn_information import InformationResult
+from app.models.turn_information import InformationResult, skipped_action_lines
 
 
 TurnRole = Literal[
@@ -55,6 +55,9 @@ class TurnCreate(BaseModel):
 
 
 class _PublicSnapshot(BaseModel):
+    steps: list[dict] | None = Field(
+        default=None, validation_alias=AliasPath("turn_authority", "action_sequence", "steps"),
+    )
     findings: list[InformationResult] = Field(
         default_factory=list, validation_alias=AliasPath("turn_authority", "information_results"),
     )
@@ -90,7 +93,7 @@ class TurnRead(BaseModel):
                         else _PublicSnapshot.model_validate(data))
         except ValueError:
             return []  # Legacy snapshots can predate structured authority.
-        return [r.line() for r in snapshot.findings]
+        return [r.line() for r in snapshot.findings] + skipped_action_lines(snapshot.steps)
 
     @computed_field
     @property

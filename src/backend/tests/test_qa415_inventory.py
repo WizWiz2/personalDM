@@ -25,7 +25,7 @@ async def test_completed_step_after_failed_custody_survives_in_preview_and_memor
         text = "Беру письмо, кладу его на стол. Отдельно осматриваю дверь."
         user = await TurnRepository(session).create(cid, TurnCreate(role="user", content=text, scene_id=scene))
         sequence = ActionSequencePlan(steps=[
-            ActionStepPlan(source_action_index=i, action_type="inventory", intent=verb, item_id=letter,
+            ActionStepPlan(source_action_index=i, action_type="inventory", intent=("Взять письмо.", "Положить письмо на стол.")[i], item_id=letter,
                            inventory_operation=verb, resolution="auto_success", observable_outcome="Ложный успех.")
             for i, verb in enumerate(("take", "drop"))
         ] + [ActionStepPlan(source_action_index=2, action_type="observation", intent="Осмотреть дверь.",
@@ -43,9 +43,18 @@ async def test_completed_step_after_failed_custody_survives_in_preview_and_memor
             source_scene_id=scene, target_scene_id=scene, plan=plan, acting_character_id=None)
         expected = [report.steps[0].public_blocking_reason, report.steps[2].observable_outcome]
         assert auth.observable_consequences == expected
-        assert auth.outcome_preview() == expected
+        notice = "Не выполнено — Положить письмо на стол."
+        assert auth.outcome_preview() == [*expected, notice]
         assert auth.narrator_payload()["observable_consequences"] == expected
         assert [s["outcome"] for s in auth.validator_payload()["executed_steps"]] == expected
+        reply = await TurnRepository(check).create(cid, TurnCreate(role="assistant", content="Ответ.",
+            scene_id=scene, parent_turn_id=trigger,
+            context_snapshot={"turn_authority": auth.model_dump(mode="json")}))
+        await check.commit()
+    async with file_db() as history:
+        stored = await TurnRepository(history).get_by_id(reply.id)
+        assert stored.information == [notice]
+        assert stored.model_copy(update={"status": "undone"}).information == []
 
 
 @pytest.mark.asyncio

@@ -5,7 +5,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from app.models.turn_information import InformationResult
+from app.models.turn_information import InformationResult, skipped_action_lines
 from app.models.addressed_response import AddressedResponse
 from app.models.game_master import WorldMoveKind
 from app.models.item_state import ItemStateSnapshot
@@ -519,7 +519,8 @@ class TurnAuthority(BaseModel):
             outcome = " ".join(move.outcome.split())
             if outcome not in preview:
                 preview.append(outcome)
-        return [*preview, *self.information_lines(), *self.relationship_lines().values()]
+        skipped = skipped_action_lines((self.action_sequence or {}).get("steps"))
+        return [*preview, *self.information_lines(), *self.relationship_lines().values(), *skipped]
 
     def executed_steps(self) -> list[dict]:
         """Public view of what the executor did: the only step results prose must not overwrite."""

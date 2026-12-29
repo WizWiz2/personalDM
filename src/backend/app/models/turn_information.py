@@ -42,3 +42,12 @@ class InformationResult(Inquiry):
             source = f"{source} (до ухода)"
         result = "Нет ответа. " if self.status == "unavailable" else ""
         return f"{source} · {self.question} — {result}{self.detail}"
+
+
+def skipped_action_lines(steps: list[dict] | None) -> list[str]:
+    """Show unexecuted intentions without treating their proposed outcomes as evidence."""
+    return [
+        f"Не выполнено — {step['intent'].strip()}"
+        for step in steps or []
+        if step.get("status") == "skipped" and isinstance(step.get("intent"), str) and step["intent"].strip()
+    ]
