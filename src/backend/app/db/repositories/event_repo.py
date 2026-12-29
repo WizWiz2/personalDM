@@ -1,4 +1,5 @@
 import json
+from collections import defaultdict
 from uuid import UUID
 
 from sqlalchemy import or_, select
@@ -61,27 +62,39 @@ class EventRepository(BaseRepository):
             for participant_id in participants_result.scalars().all()
         ]
 
-        source_turns: list[UUID] = []
-        if db_event.source_turns:
-            try:
-                source_turns = [
-                    UUID(turn_id)
-                    for turn_id in json.loads(db_event.source_turns)
-                ]
-            except (ValueError, TypeError, json.JSONDecodeError):
-                source_turns = []
-
+        source_turns = self._sources(db_event)
         status = truth_record.status if truth_record else "active"
-        if status == "active" and source_turns:
-            sources = (await self._session.execute(select(Turn.status).where(
-                Turn.campaign_id == db_event.campaign_id,
-                Turn.id.in_([str(turn_id) for turn_id in source_turns]),
-            ))).scalars().all()
-            if "undone" in sources:
-                status = "undone"
-            elif any(source != "active" for source in sources):
-                status = "inactive"
+        if status == "active":
+            statuses = await self._source_statuses(db_event.campaign_id, {str(t) for t in source_turns})
+            status = self._status(source_turns, statuses)
+        return self._read(db_event, source_turns, participant_ids, status)
 
+    @staticmethod
+    def _sources(row: Event) -> list[UUID]:
+        try:
+            return [UUID(ref) for ref in json.loads(row.source_turns or "[]")]
+        except (ValueError, TypeError, AttributeError):
+            return []
+
+    async def _source_statuses(self, campaign: str, ids: set[str]) -> dict[str, str]:
+        refs = list(ids)
+        statuses = {}
+        for start in range(0, len(refs), 500):
+            statuses.update((await self._session.execute(
+                select(Turn.id, Turn.status).where(
+                    Turn.campaign_id == campaign, Turn.id.in_(refs[start:start + 500]))
+            )).all())
+        return statuses
+
+    @staticmethod
+    def _status(sources: list[UUID], statuses: dict[str, str]) -> str:
+        known = {statuses[str(ref)] for ref in sources if str(ref) in statuses}
+        if "undone" in known:
+            return "undone"
+        return "inactive" if known - {"active"} else "active"
+
+    @staticmethod
+    def _read(db_event: Event, source_turns: list[UUID], participant_ids: list[UUID], status: str) -> EventRead:
         return EventRead(
             id=UUID(db_event.id),
             campaign_id=UUID(db_event.campaign_id),
@@ -102,6 +115,7 @@ class EventRepository(BaseRepository):
         self,
         campaign_id: UUID,
         importance: str | None = None,
+        *, limit: int | None = None,
     ) -> list[EventRead]:
         query = select(Event).outerjoin(
             TruthEventRecord, TruthEventRecord.event_id == Event.id,
@@ -111,12 +125,34 @@ class EventRepository(BaseRepository):
         )
         if importance:
             query = query.where(Event.importance == importance)
-        query = query.order_by(Event.created_at.desc())
-        result = await self._session.execute(query)
-
+        if limit is not None and limit <= 0:
+            return []
+        # A SQL LIMIT alone can hide older active events behind undone source turns.
+        # Batch provenance checks, then load participants only for the visible rows.
+        size = 128 if limit is None else min(128, max(32, limit))
+        query = query.order_by(Event.created_at.desc(), Event.id.desc())
+        rows = await self._session.stream_scalars(query.execution_options(yield_per=size))
         events = []
-        for db_event in result.scalars().all():
-            event = await self.get_by_id(UUID(db_event.id))
-            if event and event.status == "active":
-                events.append(event)
+        try:
+            async for batch in rows.partitions(size):
+                sources = {row.id: self._sources(row) for row in batch}
+                statuses = await self._source_statuses(
+                    str(campaign_id), {str(ref) for refs in sources.values() for ref in refs},
+                )
+                active = [row for row in batch if self._status(sources[row.id], statuses) == "active"]
+                if limit is not None:
+                    active = active[:limit - len(events)]
+                if not active:
+                    continue
+                participants = defaultdict(list)
+                for key, entity in await self._session.execute(
+                    select(EventParticipant.event_id, EventParticipant.entity_id)
+                    .where(EventParticipant.event_id.in_([row.id for row in active]))
+                ):
+                    participants[key].append(UUID(entity))
+                events.extend(self._read(row, sources[row.id], participants[row.id], "active") for row in active)
+                if limit is not None and len(events) >= limit:
+                    break
+        finally:
+            await rows.close()
         return events

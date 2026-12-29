@@ -224,10 +224,10 @@ class ThesisCurator:
             f"[{fact.truth_status}; {fact.scope}]"
             for fact in facts[-24:]
         ]
-        events = await self._event_repo.list_by_campaign(campaign_id)
+        events = await self._event_repo.list_by_campaign(campaign_id, limit=12)
         event_lines = [
             f"- {event.event_type}: {event.description}"
-            for event in events[:12]
+            for event in events
         ]
         recent_lines = await self._recent_scene_window(
             campaign_id,
