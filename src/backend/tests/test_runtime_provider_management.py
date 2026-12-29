@@ -102,7 +102,7 @@ def test_runtime_settings_update_control_model_in_memory():
         settings.CONTROL_LLM_MODEL = old_control
 
 
-def test_explicit_provider_modes_override_legacy_flags(isolated_runtime):
+def test_explicit_provider_modes_override_legacy_flags(isolated_runtime, monkeypatch):
     service, env_file = isolated_runtime
     env_file.write_text(
         "PDM_TEXT_PROVIDER=cloud\n"
@@ -112,6 +112,9 @@ def test_explicit_provider_modes_override_legacy_flags(isolated_runtime):
         encoding="utf-8",
     )
 
+    # Load the saved profile as the backend does at startup, without any process override.
+    monkeypatch.delenv("PDM_TEXT_PROVIDER", raising=False)
+    monkeypatch.setattr("app.services.runtime_provider_service.settings", type(settings)(_env_file=env_file))
     assert service.text_mode() == "cloud"
     assert service.image_mode() == "off"
 
@@ -132,3 +135,26 @@ def test_visual_factory_switches_between_local_and_cloud(monkeypatch: pytest.Mon
         assert isinstance(cloud, CloudVisualGenerationService)
     finally:
         settings.IMAGE_PROVIDER = original_provider
+
+
+def test_runtime_profile_uses_the_running_text_provider_without_editing_disk(isolated_runtime, monkeypatch):
+    from app.services.chatgpt_auth_service import ChatGPTAuthService
+
+    service, path = isolated_runtime
+    saved = "PDM_TEXT_PROVIDER=local\nPDM_LLM_MODEL=local-test\n"
+    path.write_text(saved, encoding="utf-8")
+    monkeypatch.setattr(settings, "TEXT_PROVIDER", "chatgpt")
+    monkeypatch.setattr(settings, "LLM_MODEL", "active-test")
+    monkeypatch.setattr(settings, "LLM_CONTEXT_WINDOW", 10240)
+    monkeypatch.setattr(settings, "LLM_BASE_URL", "https://example.invalid/v1")
+    monkeypatch.setattr(settings, "LLM_API_KEY", None)
+    monkeypatch.setattr(ChatGPTAuthService, "connection_summary", lambda self: {"connected": True})
+    monkeypatch.setattr(ChatGPTAuthService, "list_models", lambda self: [{"slug": "active-test"}])
+    profile = service.profile()["text"]
+    assert (profile["mode"], profile["model"]) == ("chatgpt", "active-test")
+    assert profile["context_window"] == 10240
+    assert profile["base_url"] == settings.LLM_BASE_URL
+    assert profile["status"]["ready"] and not profile["has_api_key"]
+    monkeypatch.setattr(settings, "LLM_MODEL", "unknown-model")
+    assert service.check_text()["code"] == "model_unavailable"
+    assert path.read_text(encoding="utf-8") == saved

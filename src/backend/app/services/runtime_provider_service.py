@@ -140,11 +140,10 @@ class RuntimeProviderService:
             setattr(settings, attr, parsed)
 
     def text_mode(self) -> str:
-        env = self.read_env()
-        explicit = env.get("PDM_TEXT_PROVIDER")
-        if explicit in {"local", "cloud", "chatgpt"}:
-            return explicit
-        return "cloud" if env.get("PDM_LLM_API_KEY") else "local"
+        """Match the running backend. Old installations can specify only an API key."""
+        if "TEXT_PROVIDER" not in settings.model_fields_set and settings.LLM_API_KEY:
+            return "cloud"
+        return settings.TEXT_PROVIDER
 
     def image_mode(self) -> str:
         env = self.read_env()
@@ -244,10 +243,10 @@ class RuntimeProviderService:
         return {
             "text": {
                 "mode": text_mode,
-                "base_url": env.get("PDM_LLM_BASE_URL", self.TEXT_LOCAL_BASE_URL),
-                "model": env.get("PDM_LLM_MODEL", self.TEXT_LOCAL_MODEL),
-                "context_window": int(env.get("PDM_LLM_CONTEXT_WINDOW", "4096") or 4096),
-                "has_api_key": bool(env.get("PDM_LLM_API_KEY")),
+                "base_url": settings.LLM_BASE_URL,
+                "model": settings.LLM_MODEL,
+                "context_window": settings.LLM_CONTEXT_WINDOW,
+                "has_api_key": bool(settings.LLM_API_KEY),
                 "chatgpt": ChatGPTAuthService().connection_summary(),
                 "status": self.check_text(),
             },
@@ -270,10 +269,9 @@ class RuntimeProviderService:
 
     def check_text(self) -> dict:
         mode = self.text_mode()
-        env = self.read_env()
         if mode == "cloud":
-            base_url = env.get("PDM_LLM_BASE_URL", "").rstrip("/")
-            key = env.get("PDM_LLM_API_KEY", "")
+            base_url = settings.LLM_BASE_URL.rstrip("/")
+            key = settings.LLM_API_KEY
             if not base_url or not key:
                 return self._status(False, "configuration_missing", "Нужны Base URL и API key")
             return self._cloud_health(base_url, key)
@@ -282,7 +280,7 @@ class RuntimeProviderService:
                 models = ChatGPTAuthService().list_models()
                 if not models:
                     return self._status(False, "no_models", "ChatGPT подключён, но доступных моделей нет")
-                model = env.get("PDM_LLM_MODEL", "")
+                model = settings.LLM_MODEL
                 slugs = {item["slug"] for item in models}
                 if model and model not in slugs:
                     return self._status(
@@ -310,7 +308,7 @@ class RuntimeProviderService:
             if not response.is_success:
                 return self._status(False, "service_offline", "Ollama установлен, но сервис не отвечает", installable=True)
             names = {str(item.get("name")) for item in response.json().get("models", [])}
-            model = env.get("PDM_LLM_MODEL", self.TEXT_LOCAL_MODEL)
+            model = settings.LLM_MODEL
             if model not in names and not any(name.startswith(model + ":") for name in names):
                 return self._status(False, "model_missing", f"Модель {model} не скачана", installable=True)
             return self._status(True, "ready", f"Ollama готов: {model}")
