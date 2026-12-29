@@ -9,6 +9,7 @@ from uuid import UUID
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, PrivateAttr, create_model, model_validator
 
 from pydantic.json_schema import SkipJsonSchema
+from typing_extensions import TypeAliasType
 
 from app.config import settings
 from app.models.turn_information import Inquiry
@@ -493,12 +494,14 @@ def _intent_wire_model(context_messages: list[ChatMessage], references: dict[str
             item_id=(items, ...),
             inventory_target_id=(Literal[(*sorted(recipients | destination_by_person.keys()), *get_args(LocalNpcRef))], ...),
         ))
+    # Share one closed enum across action variants, scoped to this request.
+    present_actor = TypeAliasType("PresentActor", Literal[tuple(sorted(people))]) if people else None
     if objects and recipients:
         variants.append(create_model(
             "ReferencedRequestedGiveAction", __base__=_GiveWire,
             actor_id=(Literal[tuple(sorted(recipients))], ...),
             item_id=(item_choice(objects), ...),
-            inventory_target_id=(Literal[tuple(sorted(people))], ...),
+            inventory_target_id=(present_actor, ...),
         ))
     if people:
         # The actor is a choice among those physically present; nobody else can act.
@@ -506,7 +509,7 @@ def _intent_wire_model(context_messages: list[ChatMessage], references: dict[str
         # decision to make. Validate explicit IDs from older/local responses too.
         actor = ((SkipJsonSchema[Literal[controlled_id]], controlled_id)
                  if controlled_id and set(people) == {controlled_id}
-                 else (Literal[tuple(sorted(people))], ...))
+                 else (present_actor, ...))
         variants = [v if "Give" in v.__name__ else create_model(v.__name__, __base__=v, actor_id=actor)
                     for v in variants]
     if controlled_id:
