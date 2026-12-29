@@ -487,10 +487,14 @@ def _intent_wire_model(context_messages: list[ChatMessage], references: dict[str
         person: place for place, details in (location_catalog or {}).items() if place in (references or {})
         for person in details.get("known_occupants", {}) if person not in people and person != controlled_id
     }
+    solo = controlled_id is not None and set(people) == {controlled_id}
+    if controlled_id:
+        player_actor = ((SkipJsonSchema[Literal[controlled_id]], controlled_id)
+                        if solo else (Literal[controlled_id], ...))
     if items and controlled_id:
         variants.append(create_model(
             "ReferencedGiveAction", __base__=_GiveWire,
-            actor_id=(Literal[(controlled_id,)], ...),
+            actor_id=player_actor,
             item_id=(items, ...),
             inventory_target_id=(Literal[(*sorted(recipients | destination_by_person.keys()), *get_args(LocalNpcRef))], ...),
         ))
@@ -507,13 +511,11 @@ def _intent_wire_model(context_messages: list[ChatMessage], references: dict[str
         # The actor is a choice among those physically present; nobody else can act.
         # When only the controlled character is present the provider has no
         # decision to make. Validate explicit IDs from older/local responses too.
-        actor = ((SkipJsonSchema[Literal[controlled_id]], controlled_id)
-                 if controlled_id and set(people) == {controlled_id}
-                 else (present_actor, ...))
+        actor = player_actor if solo else (present_actor, ...)
         variants = [v if "Give" in v.__name__ else create_model(v.__name__, __base__=v, actor_id=actor)
                     for v in variants]
     if controlled_id:
-        variants.append(create_model("PlayerPickup", __base__=_PickupWire, actor_id=(Literal[controlled_id], ...)))
+        variants.append(create_model("PlayerPickup", __base__=_PickupWire, actor_id=player_actor))
     action_model = reduce(or_, variants)
 
     others = tuple(sorted(name for key, name in people.items() if key != controlled_id))
