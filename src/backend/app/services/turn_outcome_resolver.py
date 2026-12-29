@@ -1406,8 +1406,9 @@ def _outcome_wire_model(
         result_model = create_model("ReviewedBonds", __base__=result_model, relationship_changes=(reviews, ...))
     if inquiries:
         answers = create_model("InquiryAnswers", __config__=ConfigDict(extra="forbid"), **{
-            f"Q{i}": (Answer, Field(description=f"{q.source} · {q.question}"))
-            for i, q in enumerate(inquiries)
+            # Questions and sources are already in the ordered frozen contract.
+            # Keep each required answer a bare reference for strict Responses decoding.
+            f"Q{i}": (Answer, ...) for i in range(len(inquiries))
         })
         result_model = create_model("ResolvedInquiries", __base__=result_model, answers=(answers, ...))
     result_model.__name__ = "TurnOutcomeDecisionDraft"
