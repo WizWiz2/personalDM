@@ -1769,7 +1769,7 @@ class TurnOutcomeResolver:
         *,
         force_introduce_contact: bool = False,
         resident_slots: list[tuple[str, str, bool]] | None = None,
-        destination_cast: dict[str, list[str]] | None = None,
+        destination_cast: dict[str, dict[str, str]] | None = None,
         repair_feedback: str | None = None,
         initiative: tuple[InitiativePolicy, dict] | None = None,
         master_block: str = "",
@@ -1804,15 +1804,23 @@ class TurnOutcomeResolver:
                     contract,
                 )
             authoritative_context = self._context(context_messages)
-            existing_addressee = bool(contract.addressed_character_name) and any(
-                identity_key(name) == identity_key(contract.addressed_character_name)
-                for name in present_character_names(context_messages)
-                .union(*(destination_cast or {}).values())
-            )
-            addressee_elsewhere = not existing_addressee and any(
-                identity_key(name) == identity_key(contract.addressed_character_name or "")
-                for name in (known_cast or {}).values()
-            )
+            present = action_reference_catalog(context_messages, "Physically present characters:")
+            at_destinations = {ref: name for cast in (destination_cast or {}).values() for ref, name in cast.items()}
+            speaker_names = present_character_names(context_messages).union(at_destinations.values())
+            if contract.addressed_character_id:
+                speaker = str(contract.addressed_character_id)
+                bound_name = present.get(speaker) or at_destinations.get(speaker)
+                existing_addressee = bool(bound_name)
+                addressee_elsewhere = not existing_addressee
+            else:
+                existing_addressee = bool(contract.addressed_character_name) and any(
+                    identity_key(name) == identity_key(contract.addressed_character_name) for name in speaker_names
+                )
+                bound_name = contract.addressed_character_name if existing_addressee else None
+                addressee_elsewhere = not existing_addressee and any(
+                    identity_key(name) == identity_key(contract.addressed_character_name or "")
+                    for name in (known_cast or {}).values()
+                )
             moves = [a for a in contract.actions if a.action_type == "movement"]
             new_place = bool(moves and moves[-1].destination_location_id is None
                              and moves[-1].return_to_action_index is None)
@@ -1833,7 +1841,7 @@ class TurnOutcomeResolver:
                     and action.subject_item_id is not None and action.requested_inventory is None},
                 handoff_states=item_reference_states(context_messages),
                 controlled_id=hero_id,
-                present_ids=set(action_reference_catalog(context_messages, "Physically present characters:")),
+                present_ids=set(present),
                 discovery_targets={index: str(action.subject_item_id) for index, action in enumerate(contract.actions)
                                    if action.subject_item_id is not None},
                 required_effects={index: action.expected_effect for index, action in enumerate(contract.actions)
@@ -1860,13 +1868,9 @@ class TurnOutcomeResolver:
                 allow_name_revelation=not addressee_elsewhere and (
                     contract.identity_reveal_requested or not existing_addressee
                 ),
-                bound_response_speaker=(
-                    contract.addressed_character_name if existing_addressee else None
-                ),
+                bound_response_speaker=bound_name,
                 addressee_elsewhere=addressee_elsewhere,
-                present_names=sorted(present_character_names(context_messages).union(
-                    *(destination_cast or {}).values()
-                )),
+                present_names=sorted(speaker_names),
                 resident_slots=[slot_id for slot_id, _role, _filled in slots],
                 required_slot=required_slot,
                 new_destination_contact=new_contact,
@@ -1963,12 +1967,9 @@ class TurnOutcomeResolver:
                                      "frozen mention while canonical_name names the selected registered person. "
                                      "Only a different person uses newcomer. Location/arrival still needs authorization."
                                    if known_cast is not None else "")
-                                + "".join(
-                                    f"\n[DESTINATION CAST — typed] Physically at «{place}» when the "
-                                    f"human arrives: {', '.join(cast)}. They are there; never resolve "
-                                    "them as absent or not found."
-                                    for place, cast in (destination_cast or {}).items()
-                                )
+                                + ("\n[DESTINATION CAST — location ID to occupants by person ID at arrival]\n"
+                                   + json.dumps(destination_cast, ensure_ascii=False, separators=(",", ":"))
+                                   if destination_cast else "")
                                 + "\nResolve the external result now."
                                 + ("\n[REPAIR UNEXECUTED DECISION]\n" + repair_feedback
                                    + "\nKeep the same frozen actions and player boundaries. Correct the "
@@ -2007,7 +2008,7 @@ class TurnOutcomeResolver:
                 })
             decision = normalize_outcome_draft(
                 draft, contract, newcomer,
-                bound_response_speaker=contract.addressed_character_name if existing_addressee else None,
+                bound_response_speaker=bound_name,
             )
             if (contract.addressed_character_id and existing_addressee
                     and decision.addressed_response is not None):

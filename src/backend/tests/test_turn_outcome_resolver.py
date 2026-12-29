@@ -410,16 +410,16 @@ async def test_travel_shows_the_destinations_typed_cast_and_binds_its_addressee(
     """Regression (B5 T10): returning to the inn, the resolver never saw the host standing there
     and resolved «Савелий не обнаружен». The destination's typed occupants are now authority."""
     from types import SimpleNamespace
+    from uuid import uuid4
 
     from app.models.turn import ChatMessage
     from app.services.turn_outcome_resolver import TurnOutcomeResolver
 
     class _Router:
         def __init__(self):
-            self.calls, self.schemas = [], []
+            self.schemas = []
 
         async def generate_json(self, provider, selection, messages, *, response_model, **kwargs):
-            self.calls.append(messages[-1].content)
             self.schemas.append(response_model.model_json_schema())
             return {
                 "action_outcomes": [{"action_index": 0, "resolution": "auto_success",
@@ -427,19 +427,21 @@ async def test_travel_shows_the_destinations_typed_cast_and_binds_its_addressee(
                 "npc_introductions": [], "response_speaker_name": "Савелий",
             }
 
+    inn, host = uuid4(), uuid4()
     contract = PlayerIntentContract.model_validate({
         "summary": "Иду в трактир и спрашиваю хозяина.",
         "actions": [{"action_type": "movement", "intent": "Вернуться в трактир.",
-                     "destination_location": "Трактир"}],
-        "addressed_response_requested": True, "addressed_character_name": "Савелий",
+                     "destination_location": "Трактир", "destination_location_id": inn}],
+        "addressed_character_id": host, "addressed_response_requested": True, "addressed_character_name": "Савелий",
     })
     router = _Router()
     decision = await TurnOutcomeResolver(router).resolve(
         SimpleNamespace(), [ChatMessage(role="system", content="Physically present characters: Рыбак")],
-        "Иду в трактир, спрошу Савелия.", contract, destination_cast={"Трактир": ["Савелий"]},
+        "Иду в трактир, спрошу Савелия.", contract, known_places={str(inn): "Трактир"},
+        destination_cast={str(inn): {str(host): "Савелий"}},
     )
 
-    assert "«Трактир» when the human arrives: Савелий" in router.calls[0]
+    assert decision.addressed_response.speaker_id == host
     assert router.schemas[0]["properties"]["response_speaker_name"]["anyOf"][0]["const"] == "Савелий"
     assert decision.npc_introductions == []
 

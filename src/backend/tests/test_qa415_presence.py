@@ -52,8 +52,8 @@ async def test_first_visit_after_world_move_agrees_with_presence_check_and_hides
         contract = PlayerIntentContract(summary="Иду к причалу и оглядываюсь.", actions=[
             _trip(pier), dict(action_type="observation", intent="Кто здесь?", expected_effect="presence_check")])
         cast = await TurnIntentPlanningPipeline(session, None)._destination_cast(
-            cid, contract, {str(pier): "Пристань"})
-        assert cast == {"Пристань": ["Йонас"]}
+            cid, contract)
+        assert cast == {str(pier): {str(npc): "Йонас"}}
         auth = await _execute(session, cid, scene, contract, TurnOutcomeDecision(action_outcomes=[
             _success(0, "Ирма вышла на пристань."), _success(1, "Виден причал.")]))
         await session.commit()
@@ -126,3 +126,48 @@ async def test_witness_answer_belongs_to_departure_without_bringing_the_speaker(
         assert npc not in await SceneRepository(check).get_participants(auth.target_scene_id)
         assert (await check.get(Character, str(npc))).current_location_id == str(hall)
         assert (await check.get(Character, str(auth.player_character_id))).current_location_id == str(pier)
+
+
+@pytest.mark.asyncio
+async def test_same_label_rooms_keep_independent_destination_rosters(file_db):
+    from app.db.repositories.location_repo import LocationRepository
+    from app.models.location import LocationCreate
+
+    async with file_db() as session:
+        cid, scene, npc, hall, pier = await _world(session)
+        locations = LocationRepository(session)
+        left, right = [await locations.create(cid, LocationCreate(
+            canonical_name="Приёмная", parent_location_id=parent)) for parent in (hall, pier)]
+        other = await EntityRepository(session).create_character(cid, CharacterCreate(
+            canonical_name="Ева", current_location_id=hall))
+        for person, room in [(npc, left), (other.id, right)]:
+            await SceneRepository(session).add_participant(scene, person)
+            await PresenceService(session).move_to_location(cid, person, room.id, expected_origin=hall)
+        await session.commit()
+    async with file_db() as session:
+        contract = PlayerIntentContract(summary="Сначала в одну приёмную, затем в другую.",
+            actions=[{**_trip(room.id), "destination_location": room.canonical_name} for room in (left, right)])
+        cast = await TurnIntentPlanningPipeline(session, None)._destination_cast(
+            cid, contract)
+        assert cast == {str(left.id): {str(npc): "Йонас"}, str(right.id): {str(other.id): "Ева"}}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("designation", ["Гость", "Гостю"])
+async def test_a_homonym_at_the_destination_cannot_answer_for_an_absent_id(designation):
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    from app.models.turn import ChatMessage
+    from app.services.turn_outcome_resolver import TurnOutcomeResolver
+    from tests.test_qa415_meetings import Router
+
+    pier, absent, local = uuid4(), uuid4(), uuid4()
+    contract = PlayerIntentContract(summary="Иду на пристань, спрашиваю гостя.", actions=[_trip(pier)],
+        addressed_character_id=absent, addressed_character_name=designation, addressed_response_requested=True)
+    decision = await TurnOutcomeResolver(Router(
+        action_outcomes=[_success(0, "Ирма пришла на пристань.")], response_speaker_name="Гость"
+    )).resolve(SimpleNamespace(), [ChatMessage(role="system", content="Пустой зал.")],
+        contract.summary, contract, known_cast={str(absent): "Иван", str(local): "Гость"},
+        known_places={str(pier): "Пристань"}, destination_cast={str(pier): {str(local): "Гость"}})
+    assert decision.addressed_response is None

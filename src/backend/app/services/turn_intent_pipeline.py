@@ -117,17 +117,17 @@ class TurnIntentPlanningPipeline:
         self._outcomes = TurnOutcomeResolver(router)
         self._compiler = ActionPlanCompiler(session)
 
-    async def _destination_cast(self, campaign_id, contract, names) -> dict[str, list[str]]:
+    async def _destination_cast(self, campaign_id, contract) -> dict[str, dict[str, str]]:
         """Typed occupants of every known place the frozen actions travel to."""
         targets = {str(a.destination_location_id) for a in contract.actions if a.destination_location_id}
         if not targets:
             return {}
         rows = await self._session.execute(PresenceService.known_occupants(campaign_id).where(
             Character.current_location_id.in_(targets)))
-        cast: dict[str, list[str]] = {}
+        cast: dict[str, dict[str, str]] = {}
         for person, name, location_id, hero in rows:
             if person != hero:
-                cast.setdefault(names.get(location_id, location_id), []).append(name)
+                cast.setdefault(location_id, {})[person] = name
         return cast
 
     async def _uncast(self, campaign_id, names) -> tuple[str, ...]:
@@ -502,7 +502,7 @@ class TurnIntentPlanningPipeline:
                 resident_slots=await outcome_slots(),
                 initiative=(persona.initiative, momentum),
                 master_block=outcome_master_block(persona, list(director.moves)),
-                destination_cast=await self._destination_cast(campaign_id, contract, names),
+                destination_cast=await self._destination_cast(campaign_id, contract),
                 known_places=names,
                 known_cast=known_cast,
                 fact_slots=fact_slots,
@@ -568,7 +568,7 @@ class TurnIntentPlanningPipeline:
                     resident_slots=await outcome_slots(),
                     initiative=(persona.initiative, momentum),
                     master_block=outcome_master_block(persona, list(director.moves)),
-                    destination_cast=await self._destination_cast(campaign_id, contract, names),
+                    destination_cast=await self._destination_cast(campaign_id, contract),
                     known_places=names,
                     known_cast=known_cast,
                     fact_slots=fact_slots,
