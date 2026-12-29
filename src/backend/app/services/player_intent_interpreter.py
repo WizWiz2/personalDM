@@ -97,7 +97,8 @@ and never drop the later act because an earlier act dominates the sentence. Conn
 not proof of multiplicity; a commitment the human actually stated is.
 Success and blockers are resolved only AFTER this extraction, including for known impossible attempts.
 Inventory: use the same catalog reference throughout. Transfer to a person is give with
-inventory_target_id, including after an earlier take of that item. Drop leaves it at the location.
+inventory_target_id, including after an earlier take of that item. A known_occupants ID is a possible
+recipient only after reaching that place. Never take again just to give. Drop leaves it at the location.
 The catalog tracks individual objects, not all possible supplies. Preparing fresh objects is
 item_creation followed by produced_item_action_index and ordinal, even if older examples exist.
 For a recipient first met in this input, choose give with npc:1 through npc:4 in order of
@@ -411,7 +412,7 @@ def _place_choice(choices):
 
 @measured_local("schema.intent")
 def _intent_wire_model(context_messages: list[ChatMessage], references: dict[str, str] | None = None,
-                       visited: tuple[str, ...] = ()):
+                       visited: tuple[str, ...] = (), *, location_catalog: dict | None = None):
     people = action_reference_catalog(context_messages, "Physically present characters:")
     controlled_id = _controlled_id(context_messages)
     catalog = intent_item_catalog(context_messages)
@@ -480,12 +481,17 @@ def _intent_wire_model(context_messages: list[ChatMessage], references: dict[str
             item_id=(items, ...),
         ))
     recipients = people.keys() - {controlled_id}
+    # Known occupants elsewhere are possible transfer targets, not actors in the origin scene.
+    destination_by_person = {
+        person: place for place, details in (location_catalog or {}).items() if place in (references or {})
+        for person in details.get("known_occupants", {}) if person not in people and person != controlled_id
+    }
     if items and controlled_id:
         variants.append(create_model(
             "ReferencedGiveAction", __base__=_GiveWire,
             actor_id=(Literal[(controlled_id,)], ...),
             item_id=(items, ...),
-            inventory_target_id=(Literal[(*sorted(recipients), *get_args(LocalNpcRef))], ...),
+            inventory_target_id=(Literal[(*sorted(recipients | destination_by_person.keys()), *get_args(LocalNpcRef))], ...),
         ))
     if objects and recipients:
         variants.append(create_model(
@@ -527,13 +533,23 @@ def _intent_wire_model(context_messages: list[ChatMessage], references: dict[str
         def validate_player_give_sources(self):
             # Intent can reference an earlier acquisition. Only execution proves it succeeded.
             sources = set(owned)
-            for act in self.actions:
+            location = None
+            origins = {}
+            for index, act in enumerate(self.actions):
                 if act.actor_id != controlled_id:
                     continue
-                if isinstance(act, _InventoryWire) and act.inventory_operation in {"take", "store"}:
+                if isinstance(act, (_MovementWire, _SequenceReturnWire)):
+                    origins[index] = location
+                    location = (origins.get(act.return_to_action_index) if isinstance(act, _SequenceReturnWire)
+                                else act.place)
+                elif isinstance(act, _InventoryWire) and act.inventory_operation in {"take", "store"}:
                     sources.add(act.item_id)
-                elif isinstance(act, _GiveWire) and act.item_id not in sources:
-                    raise ValueError("Give requires a held item or an earlier acquisition of the same item")
+                elif isinstance(act, _GiveWire):
+                    if act.item_id not in sources:
+                        raise ValueError("Give requires a held item or an earlier acquisition of the same item")
+                    target = destination_by_person.get(act.inventory_target_id)
+                    if target is not None and target != location:
+                        raise ValueError("A destination recipient needs a preceding move to their location")
             return self
 
         @model_validator(mode="after")
@@ -886,6 +902,24 @@ class PlayerIntentInterpreter:
         if delegated and not draft.pending_player_choice:
             draft.pending_player_choice = delegated[0]
         kept = [index for index, a in enumerate(draft.actions) if a.contribution_kind == "world_action"]
+        # An acquisition remains in effect through travel. A second take attached
+        # to the give is redundant only while the very same item has not been released.
+        acquired = set()
+        redundant = set()
+        for pos, index in enumerate(kept):
+            act = draft.actions[index]
+            if not act.item_id or not act.inventory_operation:
+                continue
+            if act.actor_role == "speaker" and act.inventory_operation == "take":
+                if act.item_id in acquired and pos + 1 < len(kept):
+                    following = draft.actions[kept[pos + 1]]
+                    if (following.actor_role == "speaker" and following.inventory_operation == "give"
+                            and following.item_id == act.item_id):
+                        redundant.add(index)
+                acquired.add(act.item_id)
+            else:
+                acquired.discard(act.item_id)
+        kept = [i for i in kept if i not in redundant]
         # Freeze order before removing speech. Mixed speech on both sides of a trip
         # cannot grant all questions to the person left behind.
         departure = next((i for i in kept if draft.actions[i].action_type == "movement"), None)
@@ -976,7 +1010,8 @@ class PlayerIntentInterpreter:
         try:
             wire = _intent_wire_model(context_messages, references, tuple(
                 key for key, place in (location_catalog or {}).items()
-                if place.get("scene_opening") and not place.get("current") and key in references))
+                if place.get("scene_opening") and not place.get("current") and key in references),
+                location_catalog=location_catalog)
             if references:
                 user += "\n\n[LOCATION REFERENCES]\n" + json.dumps(
                     {ref: (location_catalog or {}).get(key, references[key])

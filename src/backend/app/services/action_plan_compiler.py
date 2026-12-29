@@ -545,6 +545,12 @@ class ActionPlanCompiler:
                     "produced_item_ordinal": None,
                 })})
             outcome = outcome_by_index[index]
+            if (action.inventory_operation == "give" and outcome.resolution == "auto_success"
+                    and outcome.npc_response == "refused"):
+                outcome = outcome_by_index[index] = outcome.model_copy(update={
+                    "resolution": "blocked", "safe_mundane": False, "observable_outcome": None,
+                    "blocking_reason": "Получатель отказался принять предмет.",
+                })
             if isinstance(action.inventory_target_id, str):
                 # A local ref cannot be executed as an entity UUID. Prepare the
                 # encounter and let the materializer append the one custody step.
@@ -553,8 +559,7 @@ class ActionPlanCompiler:
                     action_type="interaction", intent=action.intent, subject_item_id=action.item_id,
                 )
                 if outcome.resolution == "auto_success":
-                    if (met.count(ref) != 1 or (ref == "newcomer" and len(met) != 1)
-                            or outcome.npc_response == "refused"):
+                    if met.count(ref) != 1 or (ref == "newcomer" and len(met) != 1):
                         outcome = outcome_by_index[index] = outcome.model_copy(update={
                             "resolution": "blocked", "safe_mundane": False,
                             "observable_outcome": None,
