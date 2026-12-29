@@ -7,6 +7,7 @@ the selected event before narration and the world initiative ledger publishes it
 from __future__ import annotations
 
 import json
+from collections import defaultdict, deque
 from uuid import UUID, uuid5
 
 from sqlalchemy import func, or_, select
@@ -28,6 +29,19 @@ from app.db.tables import (
     Campaign, Character, CharacterGoal, Entity, Event, Scene, SceneParticipant,
     Turn,
 )
+
+
+def _distances_to(goal: str, incoming: dict[str, set[str]]) -> dict[str, int]:
+    """Fewest directed, usable exits remaining. Cycles and dead ends cannot advance a meeting."""
+    distance = {goal: 0}
+    queue = deque([goal])
+    while queue:
+        place = queue.popleft()
+        for origin in incoming.get(place, ()):
+            if origin not in distance:
+                distance[origin] = distance[place] + 1
+                queue.append(origin)
+    return distance
 
 
 class WorldMomentumService:
@@ -302,28 +316,45 @@ class WorldMomentumService:
             item.get("te2_thread_id") or item.get("deadline_id") or (item["source"].casefold(), item["actor_id"]): item
             for item in items if item["source"].strip()
         }.values())[:self.MAX_THREAD_SOURCES]
-        # Read all exits in one query even when every candidate has a different origin.
-        routes = {item["actor_location_id"]: [] for item in sources if item["actor_location_id"]}
-        if routes:
-            rows = await self._session.execute(
-                select(LocationExit.from_location_id, LocationExit.to_location_id, Entity.canonical_name)
-                .join(Entity, Entity.id == LocationExit.to_location_id)
-                .where(LocationExit.campaign_id == str(campaign_id), LocationExit.from_location_id.in_(list(routes)),
-                       LocationExit.active.is_(True), LocationExit.discovered.is_(True),
-                       or_(LocationExit.access_rule.is_(None), LocationExit.access_rule == ""),
-                       Entity.status == "active", Entity.campaign_id == str(campaign_id))
-                .order_by(LocationExit.label, Entity.canonical_name)
-            )
-            for origin, destination, name in rows:
-                routes[origin].append({"destination_location_id": destination, "name": name})
+        await self._offer_routes(campaign_id, sources)
+        return sources
+
+    async def _offer_routes(self, campaign_id: UUID, sources: list[dict]) -> None:
+        origins = {item["actor_location_id"] for item in sources if item["actor_location_id"]}
+        if not origins:
+            return
+        meetings = {s["meeting_location_id"] for s in sources if s.get("meeting_location_id")
+                    and s["meeting_location_id"] != s["actor_location_id"]}
+        exits = (
+            select(LocationExit.from_location_id, LocationExit.to_location_id, Entity.canonical_name)
+            .join(Entity, Entity.id == LocationExit.to_location_id)
+            .where(LocationExit.campaign_id == str(campaign_id),
+                   LocationExit.active.is_(True), LocationExit.discovered.is_(True),
+                   or_(LocationExit.access_rule.is_(None), LocationExit.access_rule == ""),
+                   Entity.status == "active", Entity.campaign_id == str(campaign_id))
+            .order_by(LocationExit.label, Entity.canonical_name, Entity.id)
+        )
+        if not meetings:
+            exits = exits.where(LocationExit.from_location_id.in_(origins))
+        routes = defaultdict(dict)
+        incoming = defaultdict(set)
+        for origin, destination, name in await self._session.execute(exits):
+            if origin in origins:
+                routes[origin][destination] = name
+            if meetings:
+                incoming[destination].add(origin)
+
+        # One reverse traversal per meeting address, shared across NPCs. Never publish the map.
+        distances = {goal: _distances_to(goal, incoming) for goal in meetings}
         for item in sources:
             if origin := item["actor_location_id"]:
-                meeting = item.get("meeting_location_id")
+                goal = item.get("meeting_location_id")
+                distance = distances.get(goal, {})
                 item["available_destinations"] = [
-                    edge for edge in routes[origin]
-                    if not meeting or edge["destination_location_id"] == meeting
+                    {"destination_location_id": dest, "name": name}
+                    for dest, name in routes[origin].items()
+                    if not goal or (origin in distance and distance.get(dest) == distance[origin] - 1)
                 ]
-        return sources
 
     async def snapshot(
         self, campaign_id: UUID, scene_id: UUID | None, *, patience: int | None = None,

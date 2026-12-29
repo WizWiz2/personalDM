@@ -178,6 +178,7 @@ class TurnAuthorityService:
                 ) and (
                     target_state is not None
                     and (meeting is not None or candidate.destination_location_id != target_state.location_id)
+                    and (plan.world_move.kind != "arrival" or str(candidate.destination_location_id) == meeting)
                 )
             event_due = candidate.deadline_id is not None and candidate.due_event is not None
             clock_ok = (

@@ -1022,6 +1022,20 @@ def _outcome_wire_model(
             thread_id: Literal[events]
 
         move_options.append(ConfirmWorldEvent)
+    # Variety must not interrupt an agreed trip. Only a step offered for that exact
+    # meeting may repeat npc_move when the general choice has been rotated out.
+    if last_world_kind == "npc_move" and "npc_move" in world_kinds and "npc_move" not in kinds:
+        for key in ordinary:
+            thread = (thread_sources or {}).get(key, {})
+            if not thread.get("meeting_location_id") or not world_threads[key]:
+                continue
+            options = tuple(d["destination_location_id"] for d in thread.get("available_destinations", []))
+            if options:
+                move_options.append(create_model(
+                    f"MeetingStep{len(move_options)}", kind=(Literal["npc_move"], ...),
+                    thread_id=(Literal[key], ...), destination_location_id=(Literal[options], ...),
+                    outcome=(str, Field(min_length=12, max_length=1000)), due_phase=(type(None), None),
+                ))
     if ordinary and kinds:
         class ThreadWorldMove(BaseModel):
             """An independent development of one verified thread; source and actor come from it."""
