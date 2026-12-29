@@ -147,11 +147,19 @@ class NewPlaceMeeting(BaseModel):
     after_deadline_id: UUID | None = None
 
 
+class RouteMeeting(BaseModel):
+    """Planning only. A movement receipt, not the name of a destination, supplies the ID."""
+    model_config = ConfigDict(extra="forbid")
+    actor_id: UUID
+    destination_action_index: int = Field(ge=0)
+    after_deadline_id: UUID | None = None
+
+
 class OpenedThread(ActionEffect):
     """A new directorial thread this outcome leaves open. Not a world fact: prose cannot contradict it."""
     summary: str = Field(min_length=12, max_length=300)
     related_entity_ids: list[UUID] = Field(default_factory=list, max_length=4)
-    meeting: MeetingCommitment | NewPlaceMeeting | None = None
+    meeting: MeetingCommitment | NewPlaceMeeting | RouteMeeting | None = None
 
 
 class FactSlotDefinition(BaseModel):

@@ -26,7 +26,7 @@ from app.db.tables import (
 from app.models.character import CharacterCreate
 from app.models.entity import EntityCreate, EntityType
 from app.models.location import LocationCreate
-from app.models.turn_authority import MeetingCommitment, NewPlaceMeeting, TurnAuthority
+from app.models.turn_authority import MeetingCommitment, NewPlaceMeeting, RouteMeeting, TurnAuthority
 from app.services.action_item_creation import check_unit_sources, return_units, take_units
 from app.services.entity_identity import identity_key
 from app.services.item_state_authority import load_item_states
@@ -89,15 +89,25 @@ class TurnOutcomeMaterializer:
         source_turn_id: UUID,
     ) -> MaterializedTurnOutcome:
         delta = await self._apply(authority, source_turn_id=source_turn_id)
-        # Bind the local address only to the introduction receipt, never to a homonym.
+        # A local reference must resolve to exactly one receipt before publication.
         for thread in list(authority.opened_threads):
-            if isinstance(thread.meeting, NewPlaceMeeting):
-                if len(delta.introduced_place_ids) != 1:
-                    authority.opened_threads.remove(thread)
-                    continue
-                thread.meeting = MeetingCommitment(
-                    actor_id=thread.meeting.actor_id, location_id=delta.introduced_place_ids[0],
-                    after_deadline_id=thread.meeting.after_deadline_id)
+            meeting = thread.meeting
+            if isinstance(meeting, NewPlaceMeeting):
+                addresses = delta.introduced_place_ids
+            elif isinstance(meeting, RouteMeeting):
+                addresses = [
+                    step["target_location_id"] for step in (authority.action_sequence or {}).get("steps", [])
+                    if step.get("source_action_index") == meeting.destination_action_index
+                    and step.get("action_type") == "movement" and step.get("status") == "completed"
+                    and step.get("target_location_id")
+                ]
+            else:
+                continue
+            if len(addresses) != 1:
+                authority.opened_threads.remove(thread)
+                continue
+            thread.meeting = MeetingCommitment(
+                actor_id=meeting.actor_id, location_id=addresses[0], after_deadline_id=meeting.after_deadline_id)
         # All physical effects (including deferred transfers) now share one final snapshot.
         states = await load_item_states(self._session, authority.campaign_id)
         authority.item_states = states

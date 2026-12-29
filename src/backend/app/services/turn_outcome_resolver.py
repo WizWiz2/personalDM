@@ -53,6 +53,7 @@ from app.models.turn_authority import (
     LocalNpcRef,
     MeetingCommitment,
     NewPlaceMeeting,
+    RouteMeeting,
     OpenedThread,
     RelationshipChange,
     PlannedItemIntroduction,
@@ -285,8 +286,9 @@ made, an errand, a threat that now hangs, a question someone will pursue), type 
 opened_threads: a one-sentence summary and the cast IDs it concerns. It is a directorial note for
 later world moves, not a fact. Never reopen a candidate thread; most turns open none ([]).
 For an agreed future meeting with the hero, open a thread with meeting (actor_id of the
-present NPC who agreed, location_id of the agreed place). For a newly revealed address use
-new_place and supply its single place_introductions entry. If the meeting depends on a
+present NPC who agreed, location_id of the agreed place). For an address reached during
+this turn use destination_action_index of that movement instead of location_id. For a
+new address without travel use new_place and supply its single place_introductions entry. If the meeting depends on a
 scheduled due_event, set after_deadline_id to its deadline_id. Otherwise leave it null.
 A meeting waiting_for_deadline_id can be cancelled but cannot drive a move or be fulfilled. An accepted request also requires request_outcome. A request alone is
 not an agreement. Leave meeting null for other threads. A promise never authorizes movement.
@@ -561,7 +563,7 @@ LOCAL_NPCS = get_args(LocalNpcRef)
 class OpenedThreadDraft(ActionEffect):
     summary: str = Field(min_length=12, max_length=300)
     related: list[str] = Field(default_factory=list, max_length=4)
-    meeting: MeetingCommitment | NewPlaceMeeting | None = None
+    meeting: MeetingCommitment | NewPlaceMeeting | RouteMeeting | None = None
 
 
 class RelationshipChangeDraft(ActionEffect):
@@ -1149,11 +1151,20 @@ def _outcome_wire_model(
     actors = tuple(key for key in (known_cast or {}) if key in (present_ids or ()) and key != controlled_id)
     meeting_places = known_places if movement_indices else (*known_places, "new_place")
     event_ids = tuple(thread_sources[k]["deadline_id"] for k in events if thread_sources[k].get("deadline_id"))
-    meeting = create_model(
-        "BoundMeeting", __base__=MeetingCommitment,
-        actor_id=(Literal[actors], ...), location_id=(Literal[meeting_places], ...),
-        after_deadline_id=(Literal[event_ids] | None if event_ids else type(None), None),
-    ) if actors and known_places else None
+    meeting = None
+    if actors and known_places:
+        party = (Literal[actors], ...)
+        condition = (Literal[event_ids] | None if event_ids else type(None), None)
+        meeting = create_model(
+            "BoundMeeting", __base__=MeetingCommitment, actor_id=party,
+            location_id=(Literal[meeting_places], ...), after_deadline_id=condition,
+        )
+        if movement_indices:
+            meeting = meeting | create_model(
+                "BoundRouteMeeting", __base__=RouteMeeting, actor_id=party,
+                destination_action_index=(Literal[tuple(sorted(movement_indices))], ...),
+                after_deadline_id=condition,
+            )
     opened_model = create_model(
         "BoundOpenedThread", __base__=OpenedThreadDraft, requires=dependencies,
         meeting=(meeting | None if meeting else type(None), None),
