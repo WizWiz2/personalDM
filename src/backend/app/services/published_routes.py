@@ -15,7 +15,7 @@ from app.db.tables import Character, Entity
 from app.models.location import LocationCreate
 from app.models.narration_validation import GrantedBeat
 from app.models.turn_authority import TurnAuthority
-from app.services.entity_identity import identity_key
+from app.services.entity_identity import identity_key, identity_values
 
 
 async def route_catalog(session: AsyncSession, campaign_id: UUID) -> list[dict]:
@@ -23,7 +23,8 @@ async def route_catalog(session: AsyncSession, campaign_id: UUID) -> list[dict]:
     if not isinstance(session, AsyncSession):
         return []
     places = await LocationRepository(session).list_by_campaign(campaign_id)
-    return [{"id": str(place.id), "name": place.canonical_name, "aliases": place.aliases}
+    return [{"id": str(place.id), "name": place.canonical_name, "aliases": place.aliases,
+             **({"parent_id": str(place.parent_location_id)} if place.parent_location_id else {})}
             for place in places if place.status == "active"]
 
 
@@ -83,18 +84,17 @@ async def publish_routes(
         kind, separator, reference = route.destination.partition(":")
         if not separator or kind not in {"known", "new_in"} or reference not in by_id:
             raise ValueError("route destination must reference an active campaign place")
-        matches = [place for place in places
-                   if identity_key(route.name) in {identity_key(place.canonical_name),
-                                                   *(identity_key(alias) for alias in place.aliases)}]
         if kind == "known":
             destination = by_id[reference]
-            if destination not in matches:
+            if identity_key(route.name) not in {identity_key(label) for label in identity_values(destination)}:
                 raise ValueError("route name disagrees with its registered destination")
-        elif len(matches) == 1:
-            destination = matches[0]  # Do not duplicate an existing named place.
-        elif matches:
-            raise ValueError("new route destination has an ambiguous existing identity")
         else:
+            # A conflicting sibling label (including duplicate publication) cannot authorize
+            # a route to an existing ID. Only known:<id> can select an existing endpoint.
+            if any(str(place.parent_location_id) == reference
+                   and identity_key(route.name) in {identity_key(label) for label in identity_values(place)}
+                   for place in places):
+                continue
             destination = await LocationRepository(session).create(authority.campaign_id, LocationCreate(
                 canonical_name=route.name, description=route.profile,
                 geography=route.profile, parent_location_id=UUID(reference),
