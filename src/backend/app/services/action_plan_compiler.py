@@ -776,14 +776,28 @@ class ActionPlanCompiler:
             for index, results in reading_results.items():
                 steps[index].observable_outcome = "\n\n".join(results)
 
+        frozen_gives = {i: a.item_id for i, a in enumerate(contract.actions) if a.inventory_operation == "give"}
         for handoff in decision.player_item_handoffs:
-            if any(isinstance(a.inventory_target_id, str) and a.item_id == handoff.item_id
-                   and handoff.after_action_index in (None, i)
-                   for i, a in enumerate(contract.actions)):
-                continue  # the frozen give already owns the exact item and recipient
+            index = handoff.after_action_index
+            # The typed inventory step already owns both IDs, including a refusal.
+            if index in frozen_gives or handoff.item_id in frozen_gives.values():
+                continue
             offer_source = player_input if player_input is not None else contract.summary
             if handoff.offer_evidence not in offer_source or contract.pending_player_choice:
-                raise PlanContractError("Player item handoff lacks a committed player offer")
+                record_decision("validation_failures", "discarded", {
+                    "reason": "unverified_player_offer", "action_index": index,
+                    "item_id": str(handoff.item_id),
+                }, role="planner")
+                decision = decision.model_copy(update={"observable_consequences": [], "character_beats": []})
+                if index in outcome_by_index and contract.actions[index].action_type == "service" and (
+                    not contract.actions[index].requested_inventory
+                ):
+                    reason = "Передача не подтверждена. Предмет остался у владельца."
+                    step = steps[index]
+                    step.resolution, step.safe_mundane, step.observable_outcome = "blocked", False, None
+                    step.blocking_reason = step.public_blocking_reason = reason
+                    outcome_by_index[index] = outcome_by_index[index].model_copy(update={"resolution": "blocked"})
+                continue
             if handoff.after_action_index is not None:
                 prerequisite = outcome_by_index.get(handoff.after_action_index)
                 if prerequisite is None or prerequisite.resolution != "auto_success":

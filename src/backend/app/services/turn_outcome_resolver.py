@@ -763,6 +763,7 @@ def _outcome_wire_model(
     required_slot: str | None = None,
     new_destination_contact: bool = False,
     handoff_states=None,
+    frozen_gives: set[str] | None = None,
     controlled_id: str | None = None,
     present_ids: set[str] | None = None,
     discovery_targets: dict[int, str] | None = None,
@@ -887,7 +888,7 @@ def _outcome_wire_model(
         npc_items = {str(item.item_id): str(item.owner_id) for item in handoff_states
                      if str(item.owner_id) in recipients}
         player_items = tuple(str(item.item_id) for item in handoff_states
-                             if str(item.owner_id) == controlled_id)
+                             if str(item.owner_id) == controlled_id and str(item.item_id) not in (frozen_gives or ()))
         npc_handoffs_allowed = bool(npc_items)
         # "newcomer" is the person met this turn (QA-413 D-3: a coin for the boy who just came up).
         handoff_recipients = (*recipients, *LOCAL_NPCS) if allow_introductions else recipients
@@ -1894,6 +1895,7 @@ class TurnOutcomeResolver:
                     if action.action_type == "service" and action.requested_actor_id is not None
                     and action.subject_item_id is not None and action.requested_inventory is None},
                 handoff_states=item_reference_states(context_messages),
+                frozen_gives={str(a.item_id) for a in contract.actions if a.inventory_operation == "give"},
                 controlled_id=hero_id,
                 present_ids=set(present),
                 discovery_targets={index: str(action.subject_item_id) for index, action in enumerate(contract.actions)

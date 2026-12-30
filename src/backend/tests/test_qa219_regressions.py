@@ -35,7 +35,6 @@ from app.services.narration_meta_guard import leaked_meta_lines
 from app.services.player_intent_interpreter import _intent_wire_model
 from app.services.scene_lifecycle import SceneLifecycleService
 from app.services.turn_authority_validator import TurnAuthorityValidator
-from app.services.turn_planner import TurnPlanningError
 from tests.test_qa216_item_receipts import setup_handoff
 
 pytestmark = pytest.mark.interagent_contract_enforced
@@ -109,8 +108,8 @@ async def test_npc_consent_without_a_player_offer_cannot_create_give(db_session)
     decision = TurnOutcomeDecision(observable_consequences=["Алиса принимает письмо."], player_item_handoffs=[
         PlayerItemHandoff(item_id=letter, recipient_id=npc, offer_evidence="Отдаю письмо Алисе.", evidence="Алиса принимает письмо."),
     ])
-    with pytest.raises(TurnPlanningError, match="committed player offer"):
-        await ActionPlanCompiler(db_session).compile(cid, contract, decision, player_input=text)
+    plan = await ActionPlanCompiler(db_session).compile(cid, contract, decision, player_input=text)
+    assert not plan.action_sequence.steps and not plan.observable_consequences
 
 
 @pytest.mark.asyncio
