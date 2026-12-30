@@ -4,7 +4,7 @@
 первая проверенная проза p50 37,135 с, финал p50 47,108 с. Событие произошло,
 но контейнер не ушёл: по выдаче и её undo живого доказательства нет.
 [Срез кода и границы доказанного](architecture/perf-and-canon-roadmap.md).
-Большую игру пока не запускай.
+Большую игру пока не запускай. Единый список оставшихся доказательств: [матрица G1–G6](qa416-acceptance-matrix.md), чтобы не повторять отдельные циклы по историческим номерам дефектов.
 
 **Задание QA-агенту.** Зафиксируй SHA полученного кандидата, проверь стенд и сыграй одну короткую детективную историю через веб-клиент. Определи, можно ли переходить к большой QA-416 и где сейчас теряется время. Код не меняй, исправления не вноси, в `main` ничего не сливай.
 
@@ -15,7 +15,7 @@
 1. **Новая кампания через веб-интервью, без ручной правки структурного черновика или БД.**
    Договорись о двух разных помещениях (герой на палубе, контейнер в трюме) и о двух
    разных событиях: первое к выдаче отношения не имеет; только второе отправляет
-   конкретный контейнер внешнему получателю. После старта сохрани ID героя, места,
+   конкретный контейнер внешнему получателю. По возможности два одноимённых NPC должны иметь разные роли и только один быть хранителем контейнера. После старта сохрани ID героя, места,
    предмета, хранителя (если есть), обоих событий и снимок БД. Сверь физическое место,
    отсутствие предмета рядом с героем и привязку именно ко второму событию. Если модель
    пропустила привязку или поселила контейнер рядом с героем — **FAIL старта**, не
@@ -77,7 +77,7 @@ PY
 )
 (cd src/backend && PDM_TE2_SEMANTIC_MODE=legacy PDM_TEXT_PROVIDER=local python -m pytest -q) >"$QA_DIR/backend.log" 2>&1
 (cd src/backend && PDM_TEXT_PROVIDER=local python -m pytest -q tests/test_qa415_*.py tests/test_qa416*.py tests/test_p2_mundane_fast_path.py tests/test_qa414_soak_metrics.py tests/test_qa413_newcomer_handoff.py tests/test_qa413_shown_prefix.py tests/test_strict_schema_types.py tests/test_chatgpt_plan_provider.py tests/test_qa304_process_ownership.py tests/test_provisional_generation_read.py tests/test_runtime_provider_management.py) >"$QA_DIR/writer.log" 2>&1
-(cd src/frontend && npm ci && node --test tests/generationPreview.test.mjs && npm run build) >"$QA_DIR/web.log" 2>&1
+(cd src/frontend && npm ci && npm test && npm run build) >"$QA_DIR/web.log" 2>&1
 ```
 
 Для теста клиента проверен Node 24. Сохрани коды выхода и сводки. Перед игрой разберись с красным тестом, который затрагивает проверяемый путь. При блокере верни частичный отчёт. Установка `local` выше действует только для автотестов. На Windows проверь тест выхода процесса QA-304. Если упадёт `test_timeout_after_inventory_prepare_restores_custody`, сохрани первый traceback и запусти отдельно `python -m pytest -vv tests/test_qa301_regressions.py::test_timeout_after_inventory_prepare_restores_custody` из `src/backend` в тех же условиях. Отличай недостигнутый вход в рассказчик от сбоя восстановления владельца.
