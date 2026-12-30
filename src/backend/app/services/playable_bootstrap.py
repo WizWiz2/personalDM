@@ -88,6 +88,7 @@ class PlayableBootstrapService:
         created_exit_location_id = None
 
         contract_confirmed, starter_npcs = await self._structured_starter_presence(campaign_id)
+        keeper_ids: dict[int, UUID] = {}
         if starter_npc_ids is not None:
             if contract_confirmed:
                 raise ValueError("The interview already confirmed the starting cast")
@@ -99,8 +100,10 @@ class PlayableBootstrapService:
                     raise ValueError("Starting NPC must be active in this campaign")
                 await self._scenes.add_participant(scene_id, npc_id, allow_movement=False)
         elif contract_confirmed:
-            claimed_starter_ids: set[UUID] = set()
-            for spec in starter_npcs:
+            claimed_starter_ids: set[UUID] = {player_character_id}
+            for slot, spec in enumerate(starter_npcs):
+                if not spec.present_at_start:
+                    continue
                 character, created = await self._ensure_structured_contact(
                     campaign_id,
                     scene_id,
@@ -111,12 +114,13 @@ class PlayableBootstrapService:
                     claimed_starter_ids,
                 )
                 claimed_starter_ids.add(character.id)
+                keeper_ids[slot] = character.id
                 if created and created_npc_id is None:
                     created_npc_id = character.id
         # Only explicitly agreed plot props become physical items.
         # Their identity/position is established in Session Zero, not inferred
         # by the narrator from the opening prose or the player's later wishes.
-        opening = await self._item_contract(campaign_id)
+        opening = await self._item_contract(campaign_id, starter_npcs, contract_confirmed)
         for slot, spec in enumerate(opening.starter_items):
             if not spec.present_at_start:
                 continue
@@ -130,6 +134,7 @@ class PlayableBootstrapService:
             new_id = await self._ensure_structured_item(
                 campaign_id, origin, player_character_id, spec,
                 item_id=uuid5(campaign_id, f"session-zero:item:{slot}"),
+                keeper_id=keeper_ids[spec.keeper_at] if spec.keeper_at is not None else None,
             )
             if new_id is not None and created_object_id is None:
                 created_object_id = new_id
@@ -196,17 +201,18 @@ class PlayableBootstrapService:
                 spec = SessionZeroStarterNPC.model_validate(raw)
             except ValueError as exc:
                 raise ValueError("Structured starter NPC contract is malformed") from exc
-            if spec.present_at_start:
-                parsed.append(spec)
+            parsed.append(spec)
         return True, parsed
 
-    async def _item_contract(self, campaign_id: UUID) -> SessionZeroWorldDraft:
+    async def _item_contract(
+        self, campaign_id: UUID, npcs: list[SessionZeroStarterNPC], confirmed: bool,
+    ) -> SessionZeroWorldDraft:
         row = await self._setups.get(campaign_id)
         custom = self._setups.decode_dict(row.custom_fields) if row is not None else {}
         return freeze_opening_world(SessionZeroWorldDraft.model_validate({
             key: custom[key] for key in ("starter_items", "starter_locations", "scheduled_deadlines")
             if key in custom
-        }))
+        } | {"starter_npcs": npcs, "starter_presence_confirmed": confirmed}))
 
     async def _ensure_structured_item(
         self,
@@ -216,12 +222,21 @@ class PlayableBootstrapService:
         spec: SessionZeroStarterItem,
         *,
         item_id: UUID | None = None,
+        keeper_id: UUID | None = None,
     ) -> UUID | None:
         # Retries must neither steal nor respawn an item. Display names are not IDs.
         if item_id is not None and await self._entities.get_by_id(item_id) is not None:
             return None
         owner_id = player_character_id if spec.held_by_player else None
-        if spec.held_by_npc:
+        if spec.keeper_at is not None:
+            if keeper_id is None or keeper_id == player_character_id:
+                raise ValueError("Typed starter keeper must be bound to a non-player character ID")
+            holder = await self._entities.get_character(keeper_id)
+            if holder is None or holder.campaign_id != campaign_id or holder.current_location_id != location_id:
+                raise ValueError("Starter item holder must be physically present")
+            owner_id = keeper_id
+        elif spec.held_by_npc:
+            # Imported pre-slot draft; no migration from a name into a slot.
             holders = [
                 person for person in await self._entities.list_by_campaign(
                     campaign_id, entity_type="character",

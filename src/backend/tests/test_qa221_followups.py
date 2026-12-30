@@ -122,6 +122,7 @@ async def test_imperative_return_with_first_person_purpose_becomes_receive_not_g
 async def test_starting_keeper_is_reconciled_before_item_materialization(db_session):
     cid, room, _, hero, _, _, scene = await _world(db_session)
     draft = SessionZeroInterviewDraft.model_validate({"world": {
+        "starter_presence_confirmed": True,
         "starter_npcs": [{"name": "Алиса", "name_kind": "personal", "role": "хозяйка"}],
         "starter_items": [{"canonical_name": "Ключ от чердака", "initial_placement": "Висит на доске"}],
     }})
@@ -134,6 +135,7 @@ async def test_starting_keeper_is_reconciled_before_item_materialization(db_sess
     setup.status = "draft"
     await SessionZeroService(db_session).update(cid, SessionZeroUpdate(custom_fields={
         "starter_items": [item.model_dump(mode="json") for item in corrected.world.starter_items],
+        "session_zero_interview": {"draft": corrected.model_dump(mode="json")},
     }))
     result = await PlayableBootstrapService(db_session).ensure(cid, scene, player_character_id=hero,
         starting_location_id=room, starting_situation="Алиса распоряжается ключом на доске.")

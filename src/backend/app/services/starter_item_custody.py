@@ -15,8 +15,15 @@ def freeze_opening_world(world: SessionZeroWorldDraft) -> SessionZeroWorldDraft:
     for item in items:
         if not item.present_at_start:
             continue
+        if item.keeper_at is not None and (
+            not world.starter_presence_confirmed
+            or item.keeper_at >= len(world.starter_npcs)
+            or not world.starter_npcs[item.keeper_at].present_at_start
+        ):
+            raise ValueError("Item keeper must select a confirmed, present starter NPC")
         if item.location_at is not None and (
             item.location_at >= len(world.starter_locations) or item.held_by_player or item.held_by_npc
+            or item.keeper_at is not None
         ):
             raise ValueError("Remote item must select an established location and not a present holder")
         if item.dispatch_at is not None and (
@@ -116,8 +123,8 @@ async def reconcile_starter_item_custody(router, provider, selection, draft, mes
         item.dispatch_at = binding.dispatch_at if binding.holder != "player" else None
         item.location_at = binding.location_at
         item.held_by_player = binding.holder == "player"
-        item.held_by_npc = (npcs[binding.npc_index].name or npcs[binding.npc_index].role
-                            if binding.holder == "npc" else None)
+        item.keeper_at = binding.npc_index if binding.holder == "npc" else None
+        item.held_by_npc = None
     locations = [*getattr(draft.world, "starter_locations", []), *bindings.new_locations]
     if len(locations) > 6:
         raise ValueError("Opening location catalog exceeds its six slots")

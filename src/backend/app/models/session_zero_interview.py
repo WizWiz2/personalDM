@@ -78,9 +78,11 @@ class SessionZeroStarterItem(BaseModel):
     initial_placement: str | None = Field(default=None, max_length=300)
     dispatch_at: int | None = Field(default=None, ge=0, le=3)
     held_by_player: bool = False
+    keeper_at: StarterSlot | None = Field(default=None, description=(
+        "Index of the physically present holder in starter_npcs. Use this instead of a name."))
     held_by_npc: str | None = Field(
         default=None, min_length=1, max_length=160,
-        description="Exact starter NPC name holding or controlling this item, otherwise null.",
+        description="Legacy name only. New interviews select keeper_at, not a name.",
     )
     present_at_start: bool = True
     quantity: int | None = Field(default=None, ge=1, le=100000, description=(
@@ -88,7 +90,7 @@ class SessionZeroStarterItem(BaseModel):
 
     @model_validator(mode="after")
     def single_holder(self):
-        if self.held_by_player and self.held_by_npc:
+        if sum((self.held_by_player, self.held_by_npc is not None, self.keeper_at is not None)) > 1:
             raise ValueError("A starter item cannot have two holders")
         return self
 

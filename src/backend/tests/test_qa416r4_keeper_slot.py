@@ -61,6 +61,7 @@ async def test_public_start_keeps_exact_npc_slot_through_dispatch_and_undo(file_
             "npc_index": 2, "location_at": None, "dispatch_at": 0,
             "source": "Второй экспедитор распоряжается ящиком."}]}).model_dump()
 
+    original_resolve, original_generate = RoleModelRouter.resolve, RoleModelRouter.generate_json
     monkeypatch.setattr(RoleModelRouter, "resolve", resolve)
     monkeypatch.setattr(RoleModelRouter, "generate_json", generate)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as http:
@@ -90,6 +91,9 @@ async def test_public_start_keeps_exact_npc_slot_through_dispatch_and_undo(file_
         assert item.current_owner_id == keeper.id
         assert deadline["dispatches"][0]["keeper_id"] == keeper.id
         keeper_id = keeper.id
+
+    monkeypatch.setattr(RoleModelRouter, "resolve", original_resolve)
+    monkeypatch.setattr(RoleModelRouter, "generate_json", original_generate)
 
     async def plan(self, **kw):
         return await _plan(self._session, cid, scene), {}

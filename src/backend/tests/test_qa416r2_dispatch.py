@@ -45,8 +45,12 @@ async def test_dispatch_uses_exact_starting_item_and_undo_restores_placement(fil
     async with file_db() as session:
         cid, scene, hall, _ = await _setup(session, [due])
         hero = (await session.get(Campaign, str(cid))).player_character_id
+        from app.db.tables import Character
+        npc_id = (await session.scalars(select(Character.entity_id).where(
+            Character.entity_id != hero))).one()
+        from uuid import UUID
         key = await PlayableBootstrapService(session)._ensure_structured_item(
-            cid, hall, hero, frozen.world.starter_items[0])
+            cid, hall, hero, frozen.world.starter_items[0], keeper_id=UUID(npc_id) if keeper else None)
         initial = await session.get(Item, str(key))
         owner, location = initial.current_owner_id, initial.current_location_id
         assert bool(owner) == keeper
