@@ -69,9 +69,9 @@ and response flags. Preserve alternatives/conditions in pending_player_choice/pr
 Also preserve every explicit negative action boundary there (e.g. inspect without touching): a
 sensory description is not permission to perform a prohibited voluntary action.
 Every utterance or act is one entry. Fill evidence_quote first (verbatim span of THIS entry's
-predicate), then contribution_kind by meaning: speech = asking, answering, telling, greeting,
+predicate). Use contribution_kind for speech or delegation: speech = asking, answering, telling, greeting,
 naming oneself, even in imperative form; future_commitment = promising or describing a future
-act in speech, never permission to execute it now. A committed attempt now is world_action = a physical attempted act (travel,
+act in speech, never permission to execute it now. Use action_type for a physical attempt now (travel,
 inspection, manipulation, inventory, rest), kept even when it may fail; delegated = the player
 asks the master to invent the hero's own act, words or choice instead of stating it ("придумай,
 что я отвечу", "опиши, что я делаю — выдумывай"). Only the player authors the hero: a delegated
@@ -234,9 +234,9 @@ class _ActionWire(BaseModel):
     evidence_quote: str = Field(
         max_length=500, description="Shortest exact verbatim span of the human input for this entry."
     )
-    contribution_kind: Literal["world_action"] = Field(
-        description="world_action: a physical attempted act. speech: words said to someone."
-    )
+    # Physical variants already carry action_type. Keep accepting older explicit
+    # constants, but do not spend output tokens generating a second discriminator.
+    contribution_kind: SkipJsonSchema[Literal["world_action"]] = "world_action"
     actor_id: str = Field(
         description="ID of who performs it: the controlled character, or the person asked to do it."
     )
@@ -251,7 +251,7 @@ class _MovementWire(_ActionWire):
     action_type: Literal["movement"] = Field(
         description="Intended travel to another location, including attempts that cannot succeed."
     )
-    spatial_effect: Literal["travel"]
+    spatial_effect: SkipJsonSchema[Literal["travel"]] = "travel"
     destination_location: str = Field(min_length=1, max_length=255)
     returns_to_earlier_scene: bool = Field(default=False, description=(
         "true when the hero goes back to where an earlier scene took place (a reference with a "
@@ -318,7 +318,7 @@ class _LocalActionWire(_ActionWire):
 class _PickupWire(_ActionWire):
     """First acquisition, before an object has an item ID. Never a registered transfer."""
     action_type: Literal["interaction"]
-    spatial_effect: Literal["local"]
+    spatial_effect: SkipJsonSchema[Literal["local"]] = "local"
     expected_effect: Literal["item_pickup"]
     subject_item_id: None = None
 
