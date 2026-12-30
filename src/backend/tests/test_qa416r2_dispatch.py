@@ -22,8 +22,8 @@ pytestmark = pytest.mark.product_contract
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("intercept", [False, True])
-async def test_dispatch_uses_exact_starting_item_and_undo_restores_placement(file_db, monkeypatch, intercept):
+@pytest.mark.parametrize("intercept,fail", [(False, False), (True, False), (False, True)])
+async def test_dispatch_uses_exact_starting_item_and_undo_restores_placement(file_db, monkeypatch, intercept, fail):
     due = dict(DUE, consequence="Получатель забирает свёрток за пределы пристани.")
     draft = SessionZeroInterviewDraft()
     draft.world.scheduled_deadlines = [SessionZeroDeadline.model_validate(due)]
@@ -48,11 +48,21 @@ async def test_dispatch_uses_exact_starting_item_and_undo_restores_placement(fil
         return await _plan(self._session, cid, scene), {}
 
     async def generate(self, **kwargs):
+        if fail:
+            raise RuntimeError("dispatch-prose-failure")
         return AuthorityNarrationResult(text="С берега доносится гудок.", telemetry={})
 
     monkeypatch.setattr(TurnSaga, "_plan", plan)
     monkeypatch.setattr(AuthorityNarrationPipeline, "generate", generate)
     result = await _play(file_db, cid, scene)
+    if fail:
+        assert "dispatch-prose-failure" in result
+        async with file_db() as other:
+            restored = await other.get(Item, str(key))
+            assert (restored.current_location_id, restored.placement_detail) == (str(hall), "На полке")
+            assert await WorldMomentumService(other).scheduled_deadlines(cid)
+            assert not await other.scalar(select(Turn).where(Turn.role == "assistant", Turn.status == "active"))
+        return
     assert "Generation failed" not in result, result
     async with file_db() as session:
         turn = await session.scalar(select(Turn).where(Turn.role == "assistant", Turn.status == "active"))

@@ -101,6 +101,16 @@ def findings_model(authority: TurnAuthority, candidate_text: str) -> type[BaseMo
                 "Executed step for the hero moving WITHIN this location. For any other actor "
                 "or a different location report the bare sentence anchor."))),
         )
+    dispatched = tuple(str(receipt["item_id"]) for receipt in authority.inventory_receipts()
+                       if receipt.get("item_operation") == "dispatch" and receipt.get("item_id"))
+    if dispatched:
+        motion = motion | create_model(
+            "ItemDispatch", __config__=ConfigDict(extra="forbid"),
+            sentence=(Literal[sentences], ...),
+            dispatched_item_id=(Literal[dispatched], Field(description=(
+                "Only the item leaves via this completed receipt. Any character crossing "
+                "a location boundary still needs a separate sentence anchor."))),
+        )
     return create_model(
         "NarrationFindings", __base__=NarrationFindings,
         violations=(list[found], Field(default_factory=list, max_length=12)),
@@ -265,6 +275,8 @@ The typed facts define positions, custody and movement. Report ONLY these bans:
    When location_change_claims is in the schema, extract the S anchors where the prose
    depicts an actual change of physical location in this turn. Use LocalMotion for the hero
    following a within_location_id step, never for a different place or another person.
+   ItemDispatch is the completed departure of the object alone, even if a keeper hands it
+   over at the boundary. It never authorizes a change of location by a character.
    A decision to move, an offer,
    instructions, a gesture toward an exit, a quoted claim, and movement within the current
    place are not changes of location. Record claims independently of your violations list.
