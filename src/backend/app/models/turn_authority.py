@@ -533,6 +533,8 @@ class TurnAuthority(BaseModel):
                 return result
             if result.action_index not in completed:
                 return result.unavailable("Проверку не удалось завершить.")
+            if result.source == "document" and result.item_id is None:
+                return result.unavailable("Источник текста не установлен.")
             if result.item_id and result.status == "answered":
                 content = contents.get(result.item_id)
                 if not content:
@@ -629,6 +631,26 @@ class TurnAuthority(BaseModel):
         return {f"C{i}": member.model_dump(mode="json", exclude_defaults=True)
                 for i, member in enumerate(self.physical_cast or [])}
 
+    def custody_identity_catalog(self) -> dict[str, dict]:
+        """Which member of a same-name cast gave/received each executed transfer."""
+        from app.services.custody_identity import namesake_roles
+        cast = self.cast_catalog()
+        peers = namesake_roles({key: p["name"] for key, p in cast.items()},
+                               {key: p.get("role") for key, p in cast.items()})
+        refs = {cast[key]["id"]: key for key in peers}
+        result = {}
+        for index, receipt in enumerate(self.inventory_receipts()):
+            operation = receipt.get("item_operation")
+            sides = (("giver", "item_previous_owner_id"), ("recipient", "item_result_owner_id"))
+            if operation not in {"give", "receive"}:
+                continue
+            for side, field in sides:
+                who = refs.get(str(receipt.get(field)))
+                if who:
+                    result[f"T{len(result)}"] = {"receipt_index":index, "item":receipt.get("item_name"),
+                                                  "side":side, "cast_ref":who}
+        return result
+
     def information_catalog(self) -> dict[str, dict]:
         """Stable turn-local inquiry references; names are not speaker identities."""
         return {f"Q{i}": result.model_dump(mode="json", exclude_defaults=True)
@@ -663,6 +685,7 @@ class TurnAuthority(BaseModel):
             "item_states": [{"ref": f"I{index}", **state.model_dump(mode="json")}
                             for index, state in enumerate(self.item_states)],
             "inventory_receipts": self.inventory_receipts(),
+            **({"custody_identities": custody} if (custody := self.custody_identity_catalog()) else {}),
             "unavailable_items": [
                 f"I{index}" for index, state in enumerate(self.item_states)
                 if (state.owner_id and state.owner_id != self.player_character_id)

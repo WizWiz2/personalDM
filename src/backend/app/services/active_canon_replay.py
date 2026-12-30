@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.action_sequence_table import ActionSequence, ActionStep
 from app.db.memory_taxonomy_table import NarrativeDetail
+from app.db.memory_witness import prune_orphaned_witnesses
 from app.db.tables import (
     Belief,
     Character,
@@ -273,6 +274,7 @@ class ActiveCanonReplayService:
                 Fact.source_turn_id.is_not(None),
             )
         )
+        await prune_orphaned_witnesses(self._session)
 
         truth_event_ids = select(TruthEventRecord.event_id).where(
             TruthEventRecord.campaign_id == str(campaign_id)

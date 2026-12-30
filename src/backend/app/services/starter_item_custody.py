@@ -77,6 +77,31 @@ def freeze_opening_world(world: SessionZeroWorldDraft) -> SessionZeroWorldDraft:
     return world.model_copy(update={"starter_items": items})
 
 
+def _grounded_inscription(text, description, messages):
+    if not text or not text.strip():
+        return None
+    agreements = [message["content"] for message in messages
+                  if message.get("role") == "user" and message.get("content")]
+    if any(text in agreement for agreement in agreements):
+        return text
+    # A register can be described as two separate quoted entries in one paragraph.
+    # Require each selected entry verbatim, in order; ordinary descriptive prose is not a quote.
+    lines = text.splitlines()
+    for source in [*agreements, description]:
+        cursor = 0
+        for line in lines:
+            quotes = [(source.find(left + line + right, cursor), left, right)
+                      for left, right in (("«", "»"), ('"', '"'), ("“", "”"))]
+            positions = [(offset, left, right) for offset, left, right in quotes if offset >= 0]
+            if not line or not positions:
+                break
+            at, left, right = min(positions)
+            cursor = at + len(left + line + right)
+        else:
+            return text
+    return None
+
+
 async def reconcile_starter_item_custody(router, provider, selection, draft, messages):
     """Bind opening custody to session-zero agreements before materializing any item.
 
@@ -106,6 +131,9 @@ async def reconcile_starter_item_custody(router, provider, selection, draft, mes
         location_at: StarterSlot | None = Field(description=(
             "Zero-based slot in existing locations followed by new_locations. Null for the hero's "
             "scene or carried by a present person. Never turn a shelf or container into a room."))
+        inscription: str | None = Field(default=None, max_length=2500, description=(
+            "Exact established verbatim contents of this item. Preserve original words, punctuation and line breaks. "
+            "May join separately quoted entries with a newline. Not the title, appearance or paraphrase."))
         source: str = Field(max_length=800)
 
         @model_validator(mode="after")
@@ -141,6 +169,10 @@ async def reconcile_starter_item_custody(router, provider, selection, draft, mes
             "dispatch_at: select a scheduled deadline index ONLY if this exact opening item "
             "is to be handed outside the mapped world to an external party at that deadline. "
             "Null for a mere mention, player custody, a possible future action or no such transfer. "
+            "If written_content is already the exact agreed text, leave inscription null rather than copying it. "
+            "If missing or incorrect, bind inscription to the exact player-agreed passage or exact entries "
+            "explicitly quoted as its written contents in its own established item description. Null if only a "
+            "description or synopsis is available. Do not expand entries, append signatures, or invent wording. "
             "source briefly explains the agreed evidence. Do not add items or change the scene."
         )),
         ChatMessage(role="user", content=json.dumps({
@@ -153,11 +185,19 @@ async def reconcile_starter_item_custody(router, provider, selection, draft, mes
             "items": [{"item_index": index, **items[index].model_dump(mode="json")} for index in indices],
             "npcs": [{"npc_index": index, **npcs[index].model_dump(mode="json")} for index in holders],
         }, ensure_ascii=False)),
-    ], max_tokens=400 + 180 * len(indices), temperature=0.0, response_model=CustodyBindings)
+    ], max_tokens=400 + 180 * len(indices) + sum(
+        len(items[i].description or "") for i in indices if not items[i].written_content),
+        temperature=0.0, response_model=CustodyBindings)
     bindings = CustodyBindings.model_validate(data)
     updated = [item.model_copy(deep=True) for item in items]
     for binding in bindings.items:
         item = updated[binding.item_index]
+        # The semantic reviewer selects the slot and the passage; it cannot author the text
+        # at this stage. Drop ungrounded passages as a unit, not just their invented lines.
+        item.written_content = (
+            _grounded_inscription(binding.inscription, item.description or "", messages)
+            or _grounded_inscription(item.written_content, item.description or "", messages)
+        )
         item.dispatch_at = binding.dispatch_at if binding.holder != "player" else None
         item.location_at = binding.location_at
         item.held_by_player = binding.holder == "player"

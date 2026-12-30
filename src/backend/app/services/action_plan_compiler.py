@@ -4,7 +4,7 @@ import json
 from dataclasses import dataclass
 from uuid import UUID, uuid4
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.repositories.location_repo import LocationRepository
@@ -18,9 +18,11 @@ from app.models.player_intent import (
     TurnOutcomeDecision,
 )
 from app.models.turn_authority import NewcomerItemHandoff, PlannedNpcIntroduction
+from app.services.custody_identity import namesake_roles
 from app.services.entity_identity import identity_key
 from app.services.llm_usage_tracker import record_decision
 from app.services.item_state_authority import load_item_states
+from app.services.item_content_authority import bind_registered_readings
 from app.services.presence_service import PresenceService
 from app.services.scene_state_service import SceneStateService
 from app.services.turn_authority_planner import CoordinatedTurnPlan
@@ -445,6 +447,7 @@ class ActionPlanCompiler:
         player_input: str | None = None,
     ) -> CoordinatedTurnPlan:
         _scene_id, state, locations = await self._world(campaign_id)
+        decision = await bind_registered_readings(self._session, campaign_id, contract, decision)
         by_id = {item.id: item for item in locations}
         outcome_by_index = self._outcome_map(contract, decision)
         cursor = (state.location_id, None)
@@ -511,6 +514,21 @@ class ActionPlanCompiler:
             people = (await self._session.execute(PresenceService.known_occupants(campaign_id))).all()
             virtual_positions = {ref: (UUID(place), None) for ref, _, place, _ in people}
 
+        # Recheck against entity IDs and roles at compilation as well as on the wire:
+        # permissive/older responses may omit the role or disagree with the catalog.
+        custody_roles, custody_names, roles = {}, {}, {}
+        if decision.player_item_handoffs or decision.npc_item_handoffs or any(
+            a.inventory_operation == "give" or a.requested_inventory for a in contract.actions
+        ):
+            for person, name, _, hero, role in (await self._session.execute(
+                PresenceService.known_occupants(campaign_id).add_columns(
+                    func.json_extract(Entity.custom_fields, "$.role")))).all():
+                if person != hero:
+                    custody_names[person], roles[person] = name, role
+            custody_roles = namesake_roles(custody_names, roles)
+        checked_custody = False
+        blocked_custody = set()
+
         newcomer_handoffs: list[NewcomerItemHandoff] = []
         met = [npc.local_ref for npc in decision.npc_introductions
                if not npc.sent_for and npc.after_action_index not in observed]
@@ -545,6 +563,35 @@ class ActionPlanCompiler:
                     "produced_item_ordinal": None,
                 })})
             outcome = outcome_by_index[index]
+            request = action.requested_inventory
+            parties = ([(request.actor_id, request.actor_role), (request.target_id, request.target_role)]
+                       if request else [(action.inventory_target_id, action.inventory_target_role)])
+            namesakes = [(str(ref), role) for ref, role in parties
+                         if str(ref) in custody_roles or ref == "unresolved" or role]
+            if namesakes:
+                checked_custody = True
+                if not outcome.custody_roles_confirmed or any(
+                    not role or custody_roles.get(ref, roles.get(ref)) != role for ref, role in namesakes
+                ):
+                    blocked_custody.add(index)
+                    reason = "Участник передачи неоднозначен. Уточни, кто передаёт или получает предмет."
+                    outcome_by_index[index] = outcome.model_copy(update={
+                        "resolution": "blocked", "safe_mundane": False,
+                        "observable_outcome": None, "blocking_reason": reason})
+                    steps.append(ActionStepPlan(action_type="inventory", intent=action.intent,
+                        source_action_index=index, resolution="blocked", blocking_reason=reason,
+                        public_blocking_reason=reason))
+                    continue
+                if outcome.resolution == "auto_success" and outcome.npc_response != "refused":
+                    # Separate role-qualified custody from the model's free-text account. The
+                    # executor still checks the parties' actual positions, consent and ownership.
+                    if request:
+                        participants = "; ".join(f"{custody_names[ref]} ({role})" for ref, role in namesakes)
+                        receipt = f"Действие с предметом выполнено. Участники: {participants}."
+                    else:
+                        ref, role = namesakes[0]
+                        receipt = f"{custody_names[ref]} ({role}) получает предмет."
+                    outcome = outcome_by_index[index] = outcome.model_copy(update={"observable_outcome": receipt})
             if (action.inventory_operation == "give" and outcome.resolution == "auto_success"
                     and outcome.npc_response == "refused"):
                 outcome = outcome_by_index[index] = outcome.model_copy(update={
@@ -718,6 +765,8 @@ class ActionPlanCompiler:
             # A player's take and a willing keeper's handoff are the same
             # physical act from opposite sides. Compile that existing step as
             # receive, rather than discarding consent and trying to take an owned item.
+            if handoff.after_action_index in blocked_custody:
+                continue
             receiving_step = existing_inventory(handoff.item_id, handoff.after_action_index)
             # The typed handoff is the resolver's commitment, not a second
             # quotation of its prose summary. Identity, prerequisites and actual
@@ -728,6 +777,18 @@ class ActionPlanCompiler:
                     raise PlanContractError("NPC item handoff depends on an unfinished action")
                 if prerequisite.npc_response == "refused":
                     raise PlanContractError("NPC item handoff lacks an approved response")
+            receipt = handoff.evidence
+            if str(handoff.giver_id) in custody_roles:
+                checked_custody = True
+                # A typed request may never borrow another NPC's item or consent.
+                source = (contract.actions[handoff.after_action_index]
+                          if handoff.after_action_index is not None else None)
+                if source and source.requested_actor_id and source.requested_actor_id != handoff.giver_id:
+                    continue
+                giver = str(handoff.giver_id)
+                role = custody_roles[giver]
+                receipt = (f"{custody_names[giver]} ({role}) передаёт предмет." if role
+                           else "Владелец передаёт свой предмет.")
             if receiving_step is not None:
                 if receiving_step.resolution != "auto_success":
                     raise PlanContractError("NPC handoff contradicts an uncompleted inventory act")
@@ -735,7 +796,7 @@ class ActionPlanCompiler:
                 receiving_step.inventory_actor_id = None
                 receiving_step.inventory_target_id = handoff.giver_id
                 receiving_step.item_placement_detail = None
-                receiving_step.observable_outcome = handoff.evidence
+                receiving_step.observable_outcome = receipt
                 continue
             if len(steps) + len(deferred_effects) >= 16:
                 raise PlanContractError("Too many actions for a typed NPC item handoff")
@@ -744,7 +805,7 @@ class ActionPlanCompiler:
                 action_type="inventory",
                 intent="NPC voluntarily transfers an existing item to the player",
                 resolution="auto_success",
-                observable_outcome=handoff.evidence,
+                observable_outcome=receipt,
                 item_id=handoff.item_id,
                 inventory_operation="receive",
                 inventory_target_id=handoff.giver_id,
@@ -779,11 +840,14 @@ class ActionPlanCompiler:
         frozen_gives = {i: a.item_id for i, a in enumerate(contract.actions) if a.inventory_operation == "give"}
         for handoff in decision.player_item_handoffs:
             index = handoff.after_action_index
+            if index in blocked_custody:
+                continue
             # The typed inventory step already owns both IDs, including a refusal.
             if index in frozen_gives or handoff.item_id in frozen_gives.values():
                 continue
             offer_source = player_input if player_input is not None else contract.summary
-            if handoff.offer_evidence not in offer_source or contract.pending_player_choice:
+            if (handoff.offer_evidence not in offer_source or contract.pending_player_choice
+                    or str(handoff.recipient_id) in custody_roles):
                 record_decision("validation_failures", "discarded", {
                     "reason": "unverified_player_offer", "action_index": index,
                     "item_id": str(handoff.item_id),
@@ -937,12 +1001,12 @@ class ActionPlanCompiler:
                 if addressed
                 else None
             ),
-            observable_consequences=[] if downgraded else decision.observable_consequences,
-            character_beats=decision.character_beats,
+            observable_consequences=[] if downgraded or checked_custody else decision.observable_consequences,
+            character_beats=[] if checked_custody else decision.character_beats,
             addressed_response=decision.addressed_response,
             information_results=decision.information_results,
             speech_before_travel=contract.speech_before_travel,
-            narration_guidance=decision.narration_guidance,
+            narration_guidance=[] if checked_custody else decision.narration_guidance,
         )
         # Reserve the saga's ordinary compensation path for a world-only delivery.
         if not steps and decision.world_move and decision.world_move.dispatches:

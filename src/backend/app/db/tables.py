@@ -503,6 +503,8 @@ class Item(Base):
         String(36), ForeignKey("entities.id", ondelete="CASCADE"), primary_key=True
     )
     item_type: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    # Private opening source. Only a successful reading may disclose it to the player.
+    registered_text: Mapped[str | None] = mapped_column(Text, nullable=True)
     physical_properties: Mapped[str | None] = mapped_column(Text, nullable=True)
     magical_properties: Mapped[str | None] = mapped_column(Text, nullable=True)
     value_estimate: Mapped[str | None] = mapped_column(Text, nullable=True)

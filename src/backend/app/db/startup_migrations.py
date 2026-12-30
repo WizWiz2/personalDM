@@ -41,7 +41,7 @@ def classify_unversioned_schema(
         and {"item_previous_placement_detail", "item_result_placement_detail"} <= steps
     )
     if final:
-        return "head"
+        return "head" if "registered_text" in items else "a064c987bf32"
     prior = (
         {"campaigns", "items", "action_steps", "memory_witnesses",
          "action_sequences"} <= tables

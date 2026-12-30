@@ -58,6 +58,7 @@ async def test_auto_commit_applies_only_valid_safe_proposals(monkeypatch):
         ChangeType.FACT,
         fact.payload,
         turn_id,
+        proposal_id=fact.id,
     )
     repo.resolve.assert_awaited_once()
     assert repo.resolve.await_args.args[0] == fact.id

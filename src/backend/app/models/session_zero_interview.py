@@ -72,6 +72,9 @@ class SessionZeroStarterItem(BaseModel):
     model_config = ConfigDict(extra="forbid")
     canonical_name: str = Field(min_length=2, max_length=120)
     description: str | None = Field(default=None, max_length=800)
+    written_content: str | None = Field(default=None, min_length=1, max_length=2500, description=(
+        "The exact inscription agreed during setup, not physical description or a synopsis. "
+        "Preserve the original spelling, order and line breaks. Null when the wording is unknown."))
     location_at: StarterSlot | None = Field(default=None, description=(
         "Index in starter_locations for an established remote item, null for the hero's "
         "starting scene or a carried item. Not a shelf/placement detail."))

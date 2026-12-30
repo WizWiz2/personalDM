@@ -98,19 +98,19 @@ async def test_npc_absent_or_item_not_held_does_not_transfer(db_session):
 
 
 @pytest.mark.asyncio
-async def test_outcome_compiler_adds_npc_receipt_after_successful_service():
-    from unittest.mock import AsyncMock
+async def test_outcome_compiler_adds_npc_receipt_after_successful_service(db_session):
     from app.models.player_intent import (
         ActionOutcomeDecision, NpcItemHandoff, PlayerActionIntent,
         PlayerIntentContract, TurnOutcomeDecision,
     )
     from app.services.action_plan_compiler import ActionPlanCompiler
 
-    giver_id, item_id = uuid4(), uuid4()
-    compiler = ActionPlanCompiler.__new__(ActionPlanCompiler)
-    compiler._world = AsyncMock(return_value=(
-        None, SimpleNamespace(location_id=uuid4()), []
-    ))
+    from app.services.scene_lifecycle import SceneLifecycleService
+
+    cid, _, _, _, giver_id, item_id, scene = await setup_handoff(db_session)
+    await SceneRepository(db_session).add_participant(scene, giver_id)
+    await SceneLifecycleService(db_session).activate(cid, scene)
+    compiler = ActionPlanCompiler(db_session)
     contract = PlayerIntentContract(
         summary="Прошу Алису отдать письмо",
         actions=[PlayerActionIntent(action_type="service", intent="Прошу Алису отдать письмо")],
@@ -126,7 +126,7 @@ async def test_outcome_compiler_adds_npc_receipt_after_successful_service():
             after_action_index=0,
         )],
     )
-    plan = await compiler.compile(uuid4(), contract, decision)
+    plan = await compiler.compile(cid, contract, decision)
     assert len(plan.action_sequence.steps) == 2
     receipt = plan.action_sequence.steps[-1]
     assert receipt.action_type == "inventory"
@@ -136,8 +136,7 @@ async def test_outcome_compiler_adds_npc_receipt_after_successful_service():
 
 
 @pytest.mark.asyncio
-async def test_outcome_compiler_rejects_unconfirmed_npc_handoff():
-    from unittest.mock import AsyncMock
+async def test_outcome_compiler_rejects_unconfirmed_npc_handoff(db_session):
     from app.models.player_intent import (
         ActionOutcomeDecision, NpcItemHandoff, PlayerActionIntent,
         PlayerIntentContract, TurnOutcomeDecision,
@@ -145,11 +144,12 @@ async def test_outcome_compiler_rejects_unconfirmed_npc_handoff():
     from app.services.action_plan_compiler import ActionPlanCompiler
     from app.services.turn_planner import TurnPlanningError
 
-    giver, item = uuid4(), uuid4()
-    compiler = ActionPlanCompiler.__new__(ActionPlanCompiler)
-    compiler._world = AsyncMock(return_value=(
-        None, SimpleNamespace(location_id=uuid4()), []
-    ))
+    from app.services.scene_lifecycle import SceneLifecycleService
+
+    cid, _, _, _, giver, item, scene = await setup_handoff(db_session)
+    await SceneRepository(db_session).add_participant(scene, giver)
+    await SceneLifecycleService(db_session).activate(cid, scene)
+    compiler = ActionPlanCompiler(db_session)
     contract = PlayerIntentContract(
         summary="Прошу письмо", actions=[PlayerActionIntent(
             action_type="service", intent="Прошу письмо",
@@ -166,4 +166,4 @@ async def test_outcome_compiler_rejects_unconfirmed_npc_handoff():
         )],
     )
     with pytest.raises(TurnPlanningError, match="lacks an approved"):
-        await compiler.compile(uuid4(), contract, decision)
+        await compiler.compile(cid, contract, decision)

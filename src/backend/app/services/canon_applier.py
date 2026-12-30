@@ -322,6 +322,7 @@ class CanonApplier:
                 ),
                 operation=operation,
                 previous_proposition=payload.get("previous_proposition"),
+                belief_id=proposal_id,
             )
             return
 

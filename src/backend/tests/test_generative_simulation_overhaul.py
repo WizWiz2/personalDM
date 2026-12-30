@@ -240,7 +240,7 @@ def test_objective_contract_rejects_pretty_but_unsupported_resolution():
 def test_simulation_database_runs_real_alembic_chain(tmp_path):
     path = tmp_path / "simulation.db"
     revision = upgrade_simulation_database(path)
-    assert revision == "a064c987bf32"
+    assert revision == "b176d7a21e19"
     assert current_revision(path) == revision
     with sqlite3.connect(path) as connection:
         columns = {

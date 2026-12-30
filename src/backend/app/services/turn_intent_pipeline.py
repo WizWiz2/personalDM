@@ -117,7 +117,7 @@ class TurnIntentPlanningPipeline:
         self._outcomes = TurnOutcomeResolver(router)
         self._compiler = ActionPlanCompiler(session)
 
-    async def _destination_cast(self, campaign_id, contract=None) -> dict[str, dict[str, str]]:
+    async def _destination_cast(self, campaign_id, contract=None, *, roles=None) -> dict[str, dict[str, str]]:
         """Known occupants by location, optionally limited to a frozen route."""
         query = PresenceService.known_occupants(campaign_id)
         if contract is not None:
@@ -125,10 +125,13 @@ class TurnIntentPlanningPipeline:
             if not targets:
                 return {}
             query = query.where(Character.current_location_id.in_(targets))
-        rows = await self._session.execute(query)
+        rows = await self._session.execute(query.add_columns(
+            func.json_extract(Entity.custom_fields, "$.role")))
         cast: dict[str, dict[str, str]] = {}
-        for person, name, location_id, hero in rows:
+        for person, name, location_id, hero, role in rows:
             if person != hero:
+                if roles is not None and isinstance(role, str) and role.strip():
+                    roles.setdefault(location_id, {})[person] = role
                 cast.setdefault(location_id, {})[person] = name
         return cast
 
@@ -183,7 +186,13 @@ class TurnIntentPlanningPipeline:
         )).all())
         current = await SceneRepository(self._session).current_location_id(campaign_id)
         here = str(current) if current else None
-        occupants = await self._destination_cast(campaign_id)
+        roles = {}
+        occupants = await self._destination_cast(campaign_id, roles=roles)
+        # Only namesakes add role data to the intent prompt.
+        from app.services.custody_identity import namesake_roles
+        ambiguous = namesake_roles({k: n for loc in occupants.values() for k, n in loc.items()},
+                                   {k: r for loc in roles.values() for k, r in loc.items()})
+        roles = {loc: {k: r for k, r in rows.items() if k in ambiguous} for loc, rows in roles.items()}
         exit_labels: dict[str, list[str]] = {}
         if here:
             for route in await self._compiler._state.list_exits(campaign_id, UUID(here)):
@@ -197,6 +206,7 @@ class TurnIntentPlanningPipeline:
                 "scene_opening": openings.get(key) or "",
                 "current": key == here,
                 **({"known_occupants": occupants[key]} if key in occupants else {}),
+                **({"occupant_roles": roles[key]} if roles.get(key) else {}),
                 "exit_labels_from_current": exit_labels.get(key, []),
             }
             for location in locations

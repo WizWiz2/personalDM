@@ -265,6 +265,7 @@ class PostTurnProcessor:
                 change_type,
                 proposal.payload,
                 source_turn_id,
+                proposal_id=proposal.id,
             )
             await repo.resolve(
                 proposal.id,

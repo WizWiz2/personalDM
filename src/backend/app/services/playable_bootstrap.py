@@ -274,6 +274,7 @@ class PlayableBootstrapService:
                 entity_id=str(entity.id),
                 item_type="plot_clue",
                 physical_properties=spec.description,
+                registered_text=spec.written_content,
                 current_owner_id=str(owner_id) if owner_id else None,
                 current_location_id=None if owner_id else str(location_id),
                 placement_detail=spec.initial_placement if not spec.held_by_player else None,

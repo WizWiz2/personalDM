@@ -77,7 +77,8 @@ class PlayerActionIntent(BaseModel):
     produced_item_action_index: int | None = Field(default=None, ge=0, le=7)
     produced_item_ordinal: int | None = Field(default=None, ge=0, le=3)
     inventory_operation: Literal["take", "drop", "give", "place", "reposition", "store"] | None = None
-    inventory_target_id: UUID | LocalNpcRef | None = None
+    inventory_target_id: UUID | LocalNpcRef | Literal["unresolved"] | None = None
+    inventory_target_role: str | None = Field(default=None, max_length=500)
     item_placement_detail: str | None = Field(default=None, max_length=300)
 
     # Time authority. These fields describe what the player committed to waiting/resting through;
@@ -272,6 +273,7 @@ class ActionOutcomeDecision(BaseModel):
 
     action_index: int = Field(ge=0, le=7)
     resolution: ActionResolution
+    custody_roles_confirmed: bool | None = None
     safe_mundane: bool = False
     npc_response: Literal["accepted", "refused", "not_applicable"] = "not_applicable"
     observable_outcome: str | None = Field(default=None, max_length=1000)

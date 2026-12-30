@@ -142,7 +142,10 @@ class SessionZeroAgent:
 - world.starter_items — до шести уникальных физических предметов, чьё существование
   и место прямо согласованы в начальной сцене: жетон на теле, письмо на столе,
   ключ в руке героя. Для каждого сохрани canonical_name, description и
-  initial_placement (полка, стол и т.п.). Если стартовый предмет физически существует в
+  initial_placement (полка, стол и т.п.). У документов впиши согласованные строки в written_content,
+  не в description. Не дописывай расписания и подписи: если известен лишь смысл, но не текст,
+  written_content=null. Если игрок поручил тебе придумать текст — зафиксируй его при создании.
+  Если стартовый предмет физически существует в
   другой согласованной комнате, добавь её в starter_locations и укажи индекс location_at. Не ставь туда
   деталь мебели и не переноси к герою груз из трюма. Если наступление дедлайна
   точно отправляет предмет из мира игры, укажи индекс предмета из starter_items в dispatch_items
@@ -316,7 +319,7 @@ class SessionZeroInterviewService:
         campaign_id: UUID,
         user_message: str,
     ) -> SessionZeroInterviewDecision:
-        clean = " ".join(user_message.split())
+        clean = user_message.strip()
         if not clean:
             raise ValueError("Session-zero answer cannot be empty")
         state = await self.get_state(campaign_id)

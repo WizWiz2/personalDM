@@ -38,6 +38,8 @@ class RequestedInventoryAction(BaseModel):
     produced_item_ordinal: int | None = Field(default=None, ge=0, le=3)
     operation: Literal["take", "drop", "give", "place", "reposition", "store"]
     target_id: UUID | None = None
+    actor_role: str | None = Field(default=None, max_length=500)
+    target_role: str | None = Field(default=None, max_length=500)
     placement_detail: str | None = Field(default=None, max_length=300)
 
     @model_validator(mode="after")

@@ -774,6 +774,7 @@ def _outcome_wire_model(
     new_destination_contact: bool = False,
     handoff_states=None,
     frozen_gives: set[str] | None = None,
+    custody_parties: dict[int, str] | None = None,
     controlled_id: str | None = None,
     present_ids: set[str] | None = None,
     discovery_targets: dict[int, str] | None = None,
@@ -1495,6 +1496,13 @@ def _outcome_wire_model(
             f"Q{i}": (Answer, ...) for i in range(len(inquiries))
         })
         result_model = create_model("ResolvedInquiries", __base__=result_model, answers=(answers, ...))
+    if custody_parties:
+        review = create_model("CustodyParties", __config__=ConfigDict(extra="forbid"), **{
+            f"A{i}": (bool, Field(description=f"Does the original HUMAN INPUT uniquely specify {parties} "
+                "for this transfer? Compare the quoted human act, not the plan, outcome prose or just "
+                "the shared name. False for a different occupation or ambiguity." ))
+            for i, parties in custody_parties.items()})
+        result_model = create_model("ReviewedCustody", __base__=result_model, custody_review=(review, ...))
     result_model.__name__ = "TurnOutcomeDecisionDraft"
     return result_model
 
@@ -1996,8 +2004,16 @@ class TurnOutcomeResolver:
                 None,
             ) if not moves and seeks_contact_or_presence(contract) and not (existing_addressee or addressee_elsewhere) else None
             hero_id = controlled_character_id(context_messages)
+            custody_parties = {}
+            for i, action in enumerate(contract.actions):
+                request = action.requested_inventory
+                roles = ([("actor", request.actor_role), ("recipient", request.target_role)] if request else
+                         [("recipient", action.inventory_target_role)])
+                detail = ", ".join(f"{side}: {value}" for side, value in roles if value)
+                if detail:
+                    custody_parties[i] = detail
             response_model = _outcome_wire_model(
-                len(contract.actions),
+                len(contract.actions), custody_parties=custody_parties,
                 known_cast=known_cast,
                 npc_placement_targets={index: str(action.subject_item_id)
                     for index, action in enumerate(contract.actions)
@@ -2177,6 +2193,10 @@ class TurnOutcomeResolver:
                 draft, contract, newcomer,
                 bound_response_speaker=bound_name,
             )
+            if custody_parties:
+                for action in decision.action_outcomes:
+                    if action.action_index in custody_parties:
+                        action.custody_roles_confirmed = getattr(draft.custody_review, f"A{action.action_index}")
             _bind_profiles(draft, decision)
             if (contract.addressed_character_id and existing_addressee
                     and decision.addressed_response is not None):

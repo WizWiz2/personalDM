@@ -30,13 +30,23 @@ async def remember_published_speech(session, authority, assistant, contract, bea
     # What present NPCs saw happen is the typed outcome, never the prose: executed world steps,
     # observable consequences and facts this turn established in front of them.
     witness_results = [r for r in authority.information_results if r.source == "witness"]
+    # A privately read document is not testimony or a room-wide witnessed fact.
+    # The executor owns the content; only typed spoken contributions can establish hearing.
+    readings = {r.action_index for r in authority.information_results if r.source == "document"}
+    records = {f"{i.name}: {i.revealed_content}" for i in authority.item_states
+               if i.content_source_step_id and i.revealed_content}
+    doc_steps = {step.get("step_index", idx) for idx, step in
+                 enumerate((authority.action_sequence or {}).get("steps") or [])
+                 if (step.get("source_action_index") in readings or step.get("observable_outcome") in records)
+                 and step.get("action_type") in {"observation", "interaction"}}
     if stationary:
         seen = [step["outcome"] for step in authority.executed_steps()
-                if step["status"] == "completed" and step["action_type"] != "observation" and step["outcome"]]
+                if step["status"] == "completed" and step["action_type"] != "observation"
+                and step["step_index"] not in doc_steps and step["outcome"]]
         # Generic consequences have no source, and on inquiry turns a model may
         # repeat rejected testimony there as if it were an independent observation.
         # The executed receipts and typed facts still carry actual world effects.
-        if not witness_results:
+        if not witness_results and not readings and not doc_steps:
             seen += list(authority.observable_consequences)
         seen += [f"{fact.subject_name}: {fact.value}" for fact in authority.established_facts]
         for text in dict.fromkeys(item for item in seen if item):
@@ -79,5 +89,5 @@ async def remember_published_speech(session, authority, assistant, contract, bea
     repo = ProposedChangeRepository(session)
     for proposal in await repo.create_batch(assistant.id, proposals):
         await CanonApplier(session).apply(authority.campaign_id, ChangeType.KNOWLEDGE,
-                                         proposal.payload, assistant.id)
+                                         proposal.payload, assistant.id, proposal_id=proposal.id)
         await repo.resolve(proposal.id, ProposalAction(status="accepted"))

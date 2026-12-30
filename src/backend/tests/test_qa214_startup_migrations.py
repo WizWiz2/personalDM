@@ -19,7 +19,8 @@ def test_current_unversioned_create_all_is_stamped_head_only_if_complete():
               "action_sequences", "npc_identity_anchors", "item_custody_commands"}
     items = {"placement_detail"}
     steps = {"item_previous_placement_detail", "item_result_placement_detail"}
-    assert classify_unversioned_schema(tables, items, steps) == "head"
+    assert classify_unversioned_schema(tables, items, steps) == "a064c987bf32"
+    assert classify_unversioned_schema(tables, items | {"registered_text"}, steps) == "head"
 
 
 def test_unknown_or_partly_migrated_db_fails_safe():

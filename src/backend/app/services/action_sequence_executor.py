@@ -22,12 +22,12 @@ from app.db.tables import (
     Scene,
 )
 from app.models.action_sequence import ActionSequenceExecution, ExecutedActionStep
-from app.models.item_state import ItemPropertyChange
+from app.models.item_state import ItemContentRevelation, ItemPropertyChange
 from app.services.action_item_creation import (
     UnitSourceError, check_unit_sources, create_step_items, merge_units, undo_step_items, unmerge_units,
 )
 from app.services.initial_world_state import InitialWorldStateService
-from app.services.item_content_authority import revealed_item_contents
+from app.services.item_content_authority import is_registered_record, revealed_item_contents
 from app.services.scene_bridge_service import SceneBridgeService
 from app.services.scene_lifecycle import SceneLifecycleService
 from app.services.scene_transition_executor import (
@@ -229,13 +229,26 @@ class ActionSequenceExecutor:
                 entity = await self._session.get(Entity, str(change.item_id))
                 location = await self._scenes.get_location_id(current_scene_id) if current_scene_id else None
                 holder = await self._session.get(Character, item.current_owner_id) if item and item.current_owner_id else None
-                if (not item or not entity or entity.campaign_id != str(campaign_id) or not location
+                denied_read = None
+                if (isinstance(change, ItemContentRevelation) and item and entity
+                        and is_registered_record(item.registered_text, entity.custom_fields)):
+                    # Seeing the holder in the same room isn't permission to read their pocket.
+                    # A preceding confirmed pickup/handoff changes current_owner_id in this transaction.
+                    if item.current_owner_id:
+                        campaign = await self._session.get(Campaign, str(campaign_id))
+                        if not campaign or item.current_owner_id != campaign.player_character_id:
+                            denied_read = "Предмет у другого персонажа. Сначала нужен доступ к документу."
+                    active = (await revealed_item_contents(self._session, campaign_id)).get(str(change.item_id))
+                    source = item.registered_text or (active[0] if active else None)
+                    if not source or change.content != source or (active and active[0] != source):
+                        denied_read = "Точный текст документа не подтверждён."
+                if (denied_read or not item or not entity or entity.campaign_id != str(campaign_id) or not location
                         or (item.current_location_id != str(location)
                             and (not holder or holder.current_location_id != str(location)))):
                     # The source did not happen: never retain its prose or property results.
                     db_step.status = "blocked"
                     db_step.observable_outcome = None
-                    db_step.blocking_reason = db_step.public_blocking_reason = "Предмет недоступен в текущем месте."
+                    db_step.blocking_reason = db_step.public_blocking_reason = denied_read or "Предмет недоступен в текущем месте."
                     db_step.target_scene_id = str(current_scene_id) if current_scene_id else None
                     sequence.blocked_step_index = index
                     blocked = True

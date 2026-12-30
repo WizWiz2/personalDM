@@ -492,10 +492,15 @@ class AuthorityNarrationPipeline:
                 receipt = NarrationPublicationGuard.unavailable_information_receipt(authority)
                 source = "unavailable_information_receipt"
             if not receipt:
+                receipt = NarrationPublicationGuard.document_receipt(authority)
+                source = "document_receipt"
+            if not receipt:
                 raise NarrationRefused(reason)
             if run is None:
                 run = await audit.start_run(campaign_id, trigger_turn_id, scene_id, "", None)
-            receipt = consistent_script(receipt, authority.present_character_names)
+            # Exact documentary text is canonical, not model prose to normalize.
+            if source != "document_receipt":
+                receipt = consistent_script(receipt, authority.present_character_names)
             if shown[0] and not receipt.startswith(shown[0]):
                 receipt = f"{shown[0]}\n\n{receipt}"
             record_decision("publish", "safe_fallback", {"mode": source})
@@ -653,6 +658,8 @@ class AuthorityNarrationPipeline:
                          opening: str = ""):
             """The typed outcome is a contract for one more narrator pass, never a publication."""
             opening = shown[0] or opening
+            if NarrationPublicationGuard.document_receipt(authority):
+                return await recover(reason, attempts, run)
             frame = NarrationPublicationGuard.stationary_retry(authority, rejected)
             record_decision("repair", "narrowed_contract", {
                 "strategy": "stationary_snapshot" if frame else "narrowed_contract", "reason": reason[:500],

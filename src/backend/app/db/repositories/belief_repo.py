@@ -16,7 +16,7 @@ class BeliefRepository(BaseRepository):
     def normalize(value: object) -> str:
         return " ".join(str(value or "").casefold().split())
 
-    async def create(self, data: BeliefCreate) -> BeliefRead:
+    async def create(self, data: BeliefCreate, *, belief_id: UUID | None = None) -> BeliefRead:
         db_belief = Belief(
             character_id=str(data.character_id),
             fact_id=str(data.fact_id) if data.fact_id else None,
@@ -30,6 +30,8 @@ class BeliefRepository(BaseRepository):
             visibility=data.visibility,
             is_current=True,
         )
+        if belief_id is not None:
+            db_belief.id = str(belief_id)
         self._session.add(db_belief)
         await self._session.flush()
         await record_witnesses(self._session, db_belief.id, data.source_turn_id)
@@ -121,8 +123,15 @@ class BeliefRepository(BaseRepository):
         *,
         operation: str = "assert",
         previous_proposition: str | None = None,
+        belief_id: UUID | None = None,
     ) -> BeliefRead | None:
         """Deduplicate beliefs and preserve explicit corrections as versions."""
+        # An accepted proposal may be delivered again after its projection was
+        # superseded. Never recreate it or reuse its key for a second version.
+        if belief_id is not None:
+            persisted = await self.get_by_id(belief_id)
+            if persisted is not None:
+                return persisted
         operation = operation if operation in {"assert", "revise", "retract", "contradict"} else "assert"
         current = await self.get_for_character(data.character_id)
         proposition_key = self.normalize(data.proposition)
@@ -152,7 +161,7 @@ class BeliefRepository(BaseRepository):
         if exact and operation == "assert":
             return exact[0]
 
-        created = await self.create(data)
+        created = await self.create(data, belief_id=belief_id)
         targets: list[BeliefRead] = []
         if operation in {"revise", "contradict"}:
             if previous_key:

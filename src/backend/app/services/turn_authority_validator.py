@@ -123,6 +123,17 @@ def findings_model(authority: TurnAuthority, candidate_text: str, *, has_prefix:
             "One row per DISTINCT individuated person physically depicted, even if silent. "
             "The exact member of physical_cast with matching role, or null when unlisted. "
             "Never bind two different people to one cast member. Exclude mentions and anonymous crowds.")))
+    custody = authority.custody_identity_catalog()
+    if custody:
+        rendered = create_model("TransferParty", __config__=ConfigDict(extra="forbid"),
+            sentence=(Literal[sentences], ...), cast_ref=(Literal[tuple(authority.cast_catalog())] | None, ...))
+        physical["custody_rendering"] = (create_model(
+            "TransferCoverage", __config__=ConfigDict(extra="forbid"),
+            **{key: (list[rendered], Field(description=(
+                f"Which person does the CANDIDATE depict as {row['side']} of {row['item']}? "
+                "Resolve by depicted role, not shared name or expected result. Null if unclear. "
+                "One row per rendering; [] if no such transfer is depicted in these sentences."
+            ))) for key, row in custody.items()}), ...)
     information = {}
     if authority.information_results:
         # Each Q key is required, even during a streaming batch. An absent key is
@@ -179,12 +190,13 @@ def _expand(data: dict, candidate: str, authority: TurnAuthority, prefix: str = 
             source = _quotation_sources(authority).get(item["quoted_from"], "")
             whole = prefix + candidate
             start = len(prefix) + candidate.index(anchor)
-            if name in anchor and any(
-                left <= start + anchor.index(name) and start + anchor.rindex(name) + len(name) <= right
-                and whole[left:right] in source for left, right in quotation_ranges(whole)
-            ):
+            spans = [(left, right) for left, right in quotation_ranges(whole) if whole[left:right] in source]
+            occurrences = list(re.finditer(re.escape(name), anchor)) if name else []
+            if occurrences and all(any(left <= start + hit.start() and start + hit.end() <= right
+                                       for left, right in spans) for hit in occurrences):
                 continue
-            correction = f"Передай запись {item['quoted_from']} дословно, не присваивая имя участнику сцены."
+            correction = (f"Цитируй одну строку из {item['quoted_from']} точно, в кавычках «…», "
+                          "без новых слов и подписей. Имя в записи не называет собеседника.")
         else:
             who = item["who"]
             if identity_key(name) in allowed_names.get(who, {identity_key(who)}):
@@ -195,6 +207,17 @@ def _expand(data: dict, candidate: str, authority: TurnAuthority, prefix: str = 
         ))
     information_conflicts = []
     cast = authority.cast_catalog()
+    custody = authority.custody_identity_catalog()
+    for key, claims in (data.get("custody_rendering") or {}).items():
+        expected = custody[key]
+        for claim in claims:
+            if expected["cast_ref"] != claim["cast_ref"]:
+                who = cast[expected["cast_ref"]]
+                side = "Получатель" if expected["side"] == "recipient" else "Передавший"
+                information_conflicts.append(NarrationViolation(
+                    violation_type="canon_conflict", evidence=sentences[claim["sentence"]],
+                    correction=f"{side}: {who['name']} ({who.get('role') or expected['cast_ref']}). "
+                               "Не приписывай передачу тёзке; укажи роль по квитанции." ))
     for key, claims in (data.get("inquiry_rendering") or {}).items():
         result = authority.information_results[int(key[1:])]
         for claim in claims:
@@ -211,6 +234,19 @@ def _expand(data: dict, candidate: str, authority: TurnAuthority, prefix: str = 
                          (result.speaker_id is not None and
                           cast.get(claim["speaker_ref"], {}).get("id") == str(result.speaker_id)))
                 )
+                if valid and result.source == "document" and result.item_id is not None:
+                    # A semantic judge may call an invented direct quotation "faithful". Only
+                    # a contiguous excerpt of the source can stand as its literal wording.
+                    state = next((i for i in authority.item_states if i.item_id == result.item_id
+                                  and i.content_source_step_id and i.revealed_content), None)
+                    anchor = sentences[claim["sentence"]]
+                    whole = prefix + candidate
+                    start = len(prefix) + candidate.index(anchor)
+                    excerpt_spans = [(l, r) for l, r in quotation_ranges(whole)
+                                     if l < start + len(anchor) and r > start]
+                    if excerpt_spans and state:
+                        valid = all(whole[l:r] in state.revealed_content or whole[l:r] == state.name
+                                    for l, r in excerpt_spans)
             if valid:
                 continue
             speaker = next((f"{ref} ({person['name']}, {person.get('role') or 'участник'})"

@@ -32,7 +32,8 @@ async def test_unversioned_preplacement_db_gets_backup_and_new_columns(tmp_path,
     await asyncio.to_thread(prepare_previous_leaf)
     await asyncio.to_thread(_migrate_sqlite)
     with sqlite3.connect(db) as conn:
-        assert conn.execute("SELECT version_num FROM alembic_version").fetchone()[0] == "a064c987bf32"
+        assert conn.execute("SELECT version_num FROM alembic_version").fetchone()[0] == "b176d7a21e19"
+        assert "registered_text" in {r[1] for r in conn.execute("PRAGMA table_info(items)")}
         assert {"source_step_id", "item_id", "content"} <= {
             row[1] for row in conn.execute("PRAGMA table_info(item_content_disclosures)")
         }

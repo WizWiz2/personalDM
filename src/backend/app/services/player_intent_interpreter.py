@@ -196,6 +196,8 @@ class PlayerActionIntentDraft(BaseModel):
     produced_item_ordinal: int | None = Field(default=None, ge=0, le=3)
     inventory_operation: str | None = None
     inventory_target_id: str | None = None
+    inventory_target_role: str | None = None
+    inventory_actor_role: str | None = None
     item_placement_detail: str | None = None
     subject_item_id: str | None = None
     elapsed_time: str | None = None
@@ -510,12 +512,37 @@ def _intent_wire_model(context_messages: list[ChatMessage], references: dict[str
     if controlled_id:
         player_actor = ((SkipJsonSchema[Literal[controlled_id]], controlled_id)
                         if solo else (Literal[controlled_id], ...))
+    # Names alone never distinguish recipients. The model binds the intended role
+    # from the original player input separately from the physical candidate ID.
+    from app.services.custody_identity import namesake_roles
+    all_names = {key: value for place in (location_catalog or {}).values()
+                 for key, value in place.get("known_occupants", {}).items()} | people
+    all_roles = {key: role for place in (location_catalog or {}).values()
+                 for key, role in place.get("occupant_roles", {}).items()}
+    ambiguous = namesake_roles(all_names, all_roles)
+    role_choices = tuple(sorted({role for role in ambiguous.values() if role}))
+    extra = ({"inventory_target_role": (Literal[role_choices] | None if role_choices else type(None),
+                Field(default=None, description="For a namesake choose the unique registered occupation "
+                      "meant by the HUMAN in this act; null if not specified or ambiguous. Do not infer "
+                      "it from the selected ID. A bare name cannot authorize a transfer."))}
+             if ambiguous else {})
+    actor_role = ({"inventory_actor_role": (Literal[role_choices] | None if role_choices else type(None),
+                       Field(default=None, description="For a requested inventory act, the unique catalog "
+                             "occupation of the namesake asked to PERFORM it, as specified by the human. "
+                             "Null for ambiguous/unspecified performer, player, or unique name."))}
+                  if ambiguous else {})
+    if ambiguous:
+        for i, variant in enumerate(variants):
+            if issubclass(variant, (_InventoryWire, _ProducedInventoryWire)):
+                fields = {**actor_role, **(extra if issubclass(variant, _ProducedInventoryWire) else {})}
+                variants[i] = create_model(variant.__name__, __base__=variant, **fields)
     if items and controlled_id:
         variants.append(create_model(
             "ReferencedGiveAction", __base__=_GiveWire,
             actor_id=player_actor,
             item_id=(items, ...),
-            inventory_target_id=(Literal[(*sorted(recipients | destination_by_person.keys()), *get_args(LocalNpcRef))], ...),
+            inventory_target_id=(Literal[(*sorted(recipients | destination_by_person.keys()), *get_args(LocalNpcRef), *(("unresolved",) if ambiguous else ()))], ...),
+            **extra,
         ))
     # Share one closed enum across action variants, scoped to this request.
     present_actor = TypeAliasType("PresentActor", Literal[tuple(sorted(people))]) if people else None
@@ -524,7 +551,7 @@ def _intent_wire_model(context_messages: list[ChatMessage], references: dict[str
             "ReferencedRequestedGiveAction", __base__=_GiveWire,
             actor_id=(Literal[tuple(sorted(recipients))], ...),
             item_id=(item_choice(objects), ...),
-            inventory_target_id=(present_actor, ...),
+            inventory_target_id=(present_actor, ...), **extra, **actor_role,
         ))
     if people:
         # The actor is a choice among those physically present; nobody else can act.
@@ -685,6 +712,7 @@ def _normalized_action(
                 "produced_item_ordinal": action.produced_item_ordinal,
                 "inventory_operation": operation,
                 "inventory_target_id": inventory_target_id if operation == "give" else None,
+                "inventory_target_role": action.inventory_target_role if operation == "give" else None,
                 "item_placement_detail": (
                     _compact(action.item_placement_detail)[:300] or None
                     if operation in {"place", "reposition", "store"} else None
@@ -759,6 +787,7 @@ def normalize_intent_draft(
                     produced_item_action_index=action.produced_item_action_index,
                     produced_item_ordinal=action.produced_item_ordinal,
                     operation=action.inventory_operation, target_id=action.inventory_target_id,
+                    actor_role=action.inventory_actor_role, target_role=action.inventory_target_role,
                     placement_detail=action.item_placement_detail,
                 )
             action.action_type = "service"

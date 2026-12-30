@@ -114,6 +114,7 @@ async def resolve_proposal(
             change_type=change_type,
             payload=payload,
             source_turn_id=proposal.turn_id,
+            proposal_id=proposal.id,
         )
         await session.commit()
     except Exception as exc:

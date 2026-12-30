@@ -116,6 +116,93 @@ class NarrationPublicationGuard:
                          for result in authority.information_results)
 
     @classmethod
+    def document_receipt(cls, authority: TurnAuthority) -> str | None:
+        """A complete, narrow receipt for one executed reading and its optional approach/pickup.
+
+        Do not recite Planner prose or all documents in a snapshot. The answered inquiry,
+        active disclosure provenance and completed source step must identify the exact same
+        text. Any other outcome still needs ordinary validated narration.
+        """
+        if (
+            not authority.item_states_loaded or len(authority.information_results) != 1
+            or authority.addressed_response or authority.beat_owner_id or authority.identity_reveal_requested
+            or authority.acting_character_id or authority.character_beats or authority.allow_new_complication
+            or authority.pending_player_choice or authority.allowed_new_npcs
+            or authority.allowed_existing_npc_arrivals or authority.allowed_new_items
+            or authority.allowed_new_places or authority.deadline_moves() or authority.world_thread_closures
+            or authority.opened_threads or authority.established_facts or authority.relationship_changes
+            or authority.relationship_claims or authority.newcomer_item_handoffs
+            or authority.scene_disposition not in {"stay", "sequence", "location_transition"}
+        ):
+            return None
+        result = authority.information_results[0]
+        if result.source != "document" or result.status != "answered" or result.action_index is None:
+            return None
+        states = [state for state in authority.item_states if state.item_id == result.item_id]
+        if len(states) != 1:
+            return None
+        state = states[0]
+        content = state.revealed_content
+        if not content or not state.content_source_step_id or result.detail not in content:
+            return None
+        sequence = authority.action_sequence or {}
+        steps = sequence.get("steps") or []
+        if sequence.get("status") not in {"prepared", "applied"} or not steps:
+            return None
+        if any(step.get("status") != "completed" or step.get("item_property_changes")
+               or step.get("created_items") for step in steps):
+            return None
+        if set(authority.observable_consequences) - {
+            step["outcome"] for step in authority.executed_steps() if step["outcome"]
+        }:
+            return None
+
+        hero = str(authority.player_character_id or "")
+        cursor = str(authority.source_location_id or "")
+        final_location = str(authority.place_frame.get("location_id") or "")
+        name = state.name
+        picked_up = moved = read = False
+        parts = []
+        if not cursor or not final_location:
+            return None
+        for step in steps:
+            source = str(step.get("source_location_id") or "")
+            target = str(step.get("target_location_id") or "")
+            action_type = step.get("action_type")
+            if source != cursor or not target:
+                return None
+            if action_type == "movement":
+                # Only a single explicit arrival has a complete label in this frame.
+                if (moved or picked_up or read or source == target or target != final_location
+                        or not authority.target_location_path or not step.get("transition_id")):
+                    return None
+                moved = True
+                parts.append(f"Текущее место — «{authority.target_location_path[-1]}».")
+            elif action_type == "inventory":
+                if (picked_up or read or source != target or not hero
+                        or step.get("item_operation") != "take" or step.get("item_id") != str(state.item_id)
+                        or step.get("item_previous_owner_id") or step.get("item_previous_location_id") != cursor
+                        or step.get("item_result_location_id") or step.get("item_result_owner_id") != hero
+                        or str(state.owner_id) != hero):
+                    return None
+                picked_up = True
+                parts.append(f"Предмет «{name}» теперь у героя.")
+            elif action_type in {"observation", "interaction"}:
+                if (read or source != target or step.get("source_action_index") != result.action_index
+                        or step.get("observable_outcome") != f"{name}: {content}"
+                        or (str(state.owner_id) != hero and str(state.location_id) != cursor)):
+                    return None
+                read = True
+                # Explicit document attribution, not character dialogue or inferred cast identities.
+                parts.append(f"В документе «{name}» записано:\n\n{content}")
+            else:
+                return None
+            cursor = target
+        if not read or cursor != final_location:
+            return None
+        return "\n\n".join(parts)
+
+    @classmethod
     def movement_receipt(cls, authority: TurnAuthority) -> str | None:
         """Use only executor status and the actual location for a standalone travel result."""
         if (
