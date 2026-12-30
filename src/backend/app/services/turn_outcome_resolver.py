@@ -87,6 +87,10 @@ from app.services.turn_planner import TurnPlanningError
 
 _INQUIRY_PROMPT = """\nFor inquiries fill answers.Q0, Q1, ... in order. Keep observable outcomes consistent with them.
 Each answered detail must give the value learned, not "the witness answered" or "checked".
+When a single direct-inspection answer is the entire observable result of its successful
+step, write the specific finding ONCE in answers.Qn.detail and use {"finding":"Qn"} as that
+step's observable_outcome if the schema permits it. Use a normal outcome for distinct effects.
+Do not paraphrase that same finding again in observable_consequences.
 If unavailable give a specific reason. For registered documents copy the exact requested extract.
 Witnesses may err, lie or refuse. Attribute their claims only to the addressed speaker.
 Neither testimony nor text read from a document is evidence for established_facts.
@@ -997,10 +1001,29 @@ def _outcome_wire_model(
         arriving: arrival_type = None
         sends_for: arrival_type = None
 
+    # Only a single physical finding of this very action can stand for its full result.
+    # A witness's report, an unavailable answer or a sibling inquiry is not an observation.
+    counts = {}
+    for inquiry in inquiries:
+        counts[inquiry.action_index] = counts.get(inquiry.action_index, 0) + 1
+    finding_refs = {
+        f"Q{i}": q.action_index for i, q in enumerate(inquiries)
+        if q.action_index is not None and 0 <= q.action_index < action_count
+        and not allow_choice and counts[q.action_index] == 1
+        and q.source == "inspection" and q.action_index in (observation_indices or ())
+        # A document has a different authority: its first persisted content disclosure.
+        and (required_effects or {}).get(q.action_index) != "item_read"
+    }
+    success_text = Annotated[str, Field(min_length=2, max_length=1000)]
+    if finding_refs:
+        finding = create_model("OwnFinding", __config__=ConfigDict(extra="forbid"),
+                               finding=(Literal[tuple(finding_refs)], ...))
+        success_text = success_text | finding
+
     # Each result kind carries only its own fields: strict decoding writes every listed one.
     class SuccessfulActionOutcomeDraft(IndexedActionOutcomeDraft):
         resolution: Literal["auto_success"]
-        observable_outcome: str = Field(min_length=2, max_length=1000)
+        observable_outcome: success_text
         blocking_reason: None = None
         blocking_evidence_quote: None = None
         blocking_evidence_ref: None = None
@@ -1260,6 +1283,27 @@ def _outcome_wire_model(
             world_move: world_move_type
         else:
             world_move: world_move_type = None
+
+        @model_validator(mode="before")
+        @classmethod
+        def bind_own_finding(cls, value):
+            if not finding_refs or not isinstance(value, dict) or not isinstance(value.get("action_outcomes"), list):
+                return value
+            steps = []
+            for step in value["action_outcomes"]:
+                ref = step.get("observable_outcome") if isinstance(step, dict) else None
+                if isinstance(ref, dict):
+                    choice = finding.model_validate(ref).finding
+                    answers = value.get("answers")
+                    if (step.get("resolution") != "auto_success" or step.get("action_index") != finding_refs[choice]
+                            or not isinstance(answers, dict) or choice not in answers):
+                        raise ValueError("A finding can only supply its own successful action's result")
+                    answer = Answer.model_validate(answers[choice])
+                    if answer.status != "answered":
+                        raise ValueError("An unavailable finding cannot supply an observed result")
+                    step = {**step, "observable_outcome": answer.detail}
+                steps.append(step)
+            return {**value, "action_outcomes": steps}
 
         @model_validator(mode="before")
         @classmethod
