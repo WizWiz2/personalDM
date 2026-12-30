@@ -127,4 +127,3 @@ async def test_public_start_keeps_exact_npc_slot_through_dispatch_and_undo(file_
         assert restored.placement_detail == "На стойке"
         assert (await observer.get(TruthEventRecord, event_id)).status == "reverted"
         assert await WorldMomentumService(observer).scheduled_deadlines(cid) == [deadline]
-
