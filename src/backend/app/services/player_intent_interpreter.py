@@ -353,6 +353,8 @@ class _SpeechWire(_EntryWire):
 
 
 class _IntentWire(PlayerIntentContractDraft):
+    # The verified speech entries own these quotes; _apply_ownership derives the public list.
+    spoken_contributions: SkipJsonSchema[list[str]] = Field(default_factory=list, max_length=8)
     model_config = ConfigDict(
         extra="ignore",
         json_schema_extra={

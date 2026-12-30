@@ -26,3 +26,20 @@ def test_first_person_promises_do_not_execute_but_real_acts_survive(quoted):
     assert [a.intent for a in contract.actions] == ["Осмотреть окно."]
     assert promise["evidence_quote"] in contract.spoken_contributions
     assert contract.inquiries[0].action_index == 0
+
+
+def test_strict_wire_has_one_owner_for_spoken_words_but_keeps_the_legacy_audit_readable():
+    from app.providers.llm_provider import LLMProvider
+
+    schema = LLMProvider._strict_schema(LLMProvider._compact_schema(_IntentWire.model_json_schema()))
+    assert "spoken_contributions" not in schema["required"] and "spoken_contributions" not in schema["properties"]
+    hero = str(uuid4())
+    stated, invented = "Останусь на пристани", "Сожгу мост"
+    value = dict(summary=stated, actions=[dict(contribution_kind="future_commitment", actor_id=hero,
+                 intent=stated, evidence_quote=stated, expected_effect="ordinary")])
+    for legacy in ({}, {"spoken_contributions": [invented]}):
+        wire = _IntentWire.model_validate({**value, **legacy})
+        draft = PlayerIntentContractDraft.model_validate(wire.model_dump())
+        PlayerIntentInterpreter(None)._apply_ownership(draft, stated, hero)
+        contract = normalize_intent_draft(draft, stated)
+        assert contract.spoken_contributions == [stated] and contract.actions == []
