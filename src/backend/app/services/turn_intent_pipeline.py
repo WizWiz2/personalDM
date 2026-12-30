@@ -255,6 +255,8 @@ class TurnIntentPlanningPipeline:
                 recent[turn_id] = {
                     "request": player_input[:300],
                     "decision": response.request_outcome.decision,
+                    **({"condition": response.request_outcome.condition}
+                       if response.request_outcome.condition else {}),
                     "standalone": response.request_outcome.standalone,
                     "consequences": [line[:240] for line in consequences[:2] if isinstance(line, str)],
                 }

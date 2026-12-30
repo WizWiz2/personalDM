@@ -43,7 +43,12 @@ def _raise_input_error(campaign_id: UUID, exc: Exception) -> None:
                 "session_zero_url": f"/api/campaigns/{campaign_id}/session-zero",
             },
         ) from exc
-    if isinstance(exc, (CurrentSceneError, GenerationAlreadyRunningError)):
+    if isinstance(exc, GenerationAlreadyRunningError):
+        raise HTTPException(
+            status_code=409,
+            detail="Мастер ещё завершает предыдущий ход. Повтори отправку через несколько секунд.",
+        ) from exc
+    if isinstance(exc, CurrentSceneError):
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     raise exc
 

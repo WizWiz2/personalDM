@@ -600,6 +600,9 @@ class FactClaimDraft(ActionEffect):
 
 
 class RequestOutcomeDraft(BaseModel):
+    condition: str | None = Field(default=None, max_length=300, description=(
+        "Only for conditional: the NPC's actual terms in a short player-facing Russian sentence. "
+        "No execution or invented details. Otherwise null."))
     decision: Literal["accepted", "refused", "conditional", "deferred", "unchanged"]
     continuation_of: str | None = None
     standalone: bool = False
@@ -2141,6 +2144,8 @@ class TurnOutcomeResolver:
                     decision.addressed_response.request_outcome = RequestOutcome(
                         decision=previous["decision"] if request.decision == "unchanged" else request.decision,
                         continuation_of=request.continuation_of,
+                        condition=(previous.get("condition") if request.decision == "unchanged"
+                                   else request.condition if request.decision == "conditional" else None),
                         unchanged=request.decision == "unchanged",
                         standalone=request.standalone and (
                             request.decision != "unchanged" or previous.get("standalone", False)

@@ -4,6 +4,7 @@ from uuid import UUID
 
 from pydantic import AliasPath, BaseModel, ConfigDict, Field, computed_field, model_validator
 
+from app.models.addressed_response import AddressedResponse, request_lines
 from app.models.turn_information import InformationResult, skipped_action_lines
 
 
@@ -55,6 +56,9 @@ class TurnCreate(BaseModel):
 
 
 class _PublicSnapshot(BaseModel):
+    response: AddressedResponse | None = Field(
+        default=None, validation_alias=AliasPath("turn_authority", "addressed_response"),
+    )
     steps: list[dict] | None = Field(
         default=None, validation_alias=AliasPath("turn_authority", "action_sequence", "steps"),
     )
@@ -93,7 +97,8 @@ class TurnRead(BaseModel):
                         else _PublicSnapshot.model_validate(data))
         except ValueError:
             return []  # Legacy snapshots can predate structured authority.
-        return [r.line() for r in snapshot.findings] + skipped_action_lines(snapshot.steps)
+        return ([r.line() for r in snapshot.findings] + request_lines(snapshot.response)
+                + skipped_action_lines(snapshot.steps))
 
     @computed_field
     @property

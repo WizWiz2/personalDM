@@ -6,7 +6,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.models.turn_information import InformationResult, skipped_action_lines
-from app.models.addressed_response import AddressedResponse
+from app.models.addressed_response import AddressedResponse, request_lines
 from app.models.game_master import WorldMoveKind
 from app.models.item_state import ItemStateSnapshot
 from app.models.session_zero_interview import ScheduledWorldEvent
@@ -515,7 +515,7 @@ class TurnAuthority(BaseModel):
         self.information_results = [bind(result) for result in self.information_results]
 
     def information_lines(self) -> list[str]:
-        return [result.line() for result in self.information_results]
+        return [result.line() for result in self.information_results] + request_lines(self.addressed_response)
 
     def outcome_preview(self) -> list[str]:
         """What the player may know before the prose: executed results and observable consequences."""

@@ -13,6 +13,7 @@ class RequestOutcome(BaseModel):
     """A decision about a request, independent of prose and execution."""
 
     decision: RequestDecision
+    condition: str | None = Field(default=None, max_length=300)
     continuation_of: UUID | None = None
     unchanged: bool = False
     standalone: bool = False
@@ -37,3 +38,12 @@ class AddressedResponse(BaseModel):
         ):
             raise ValueError("name revelation requires exact self-identification evidence")
         return self
+
+
+def request_lines(response: AddressedResponse | None) -> list[str]:
+    request = response.request_outcome if response else None
+    if not request or request.decision != "conditional":
+        return []
+    speaker = f"«{response.speaker_name}» — " if response.speaker_name else ""
+    term = (request.condition or "").strip() or "Условие пока не уточнено."
+    return [f"{speaker}согласие с условием. {term}"]
