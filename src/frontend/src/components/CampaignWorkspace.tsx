@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useMemo, useState } from 'react'
+import { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { NavLink, Outlet, useNavigate, useParams } from 'react-router-dom'
 import { api, readableError } from '../api/client'
 import { getLatestGeneration, type GenerationRun } from '../api/turnRuntime'
@@ -34,9 +34,28 @@ const nav = [
 
 export function CampaignWorkspace() {
   const { campaignId = '' } = useParams()
+  return <CampaignWorkspaceForCampaign key={campaignId} campaignId={campaignId} />
+}
+
+function CampaignWorkspaceForCampaign({ campaignId }: { campaignId: string }) {
   const navigate = useNavigate()
   const [campaign, setCampaign] = useState<Campaign | null>(null)
   const [generation, setGeneration] = useState<GenerationRun | null>(null)
+  const generationReads = useRef({ started: 0, applied: 0 })
+
+  // Polling, explicit refreshes, and submission responses all publish through one
+  // ordered boundary. A slow older response must not resurrect an obsolete run.
+  const publishGeneration = (sequence: number, fresh: GenerationRun | null) => {
+    const order = generationReads.current
+    if (sequence <= order.applied || (fresh && fresh.campaign_id !== campaignId)) return false
+    order.applied = sequence
+    setGeneration(fresh)
+    return true
+  }
+
+  const trackGeneration = (fresh: GenerationRun | null) => {
+    publishGeneration(++generationReads.current.started, fresh)
+  }
   const [error, setError] = useState('')
   const [pinned, setPinned] = useState(false)
   const [mobileOpen, setMobileOpen] = useState(false)
@@ -50,21 +69,20 @@ export function CampaignWorkspace() {
 
   const refreshGeneration = async () => {
     if (!campaignId) return null
+    const sequence = ++generationReads.current.started
     const fresh = await getLatestGeneration(campaignId)
-    setGeneration(fresh)
-    return fresh
+    return publishGeneration(sequence, fresh) ? fresh : null
   }
 
   useEffect(() => {
     let active = true
     Promise.all([
       api.getCampaign(campaignId),
-      getLatestGeneration(campaignId).catch(() => null),
+      refreshGeneration().catch(() => null),
     ])
-      .then(([campaignData, generationData]) => {
+      .then(([campaignData]) => {
         if (!active) return
         setCampaign(campaignData)
-        setGeneration(generationData)
       })
       .catch((err) => active && setError(readableError(err)))
     return () => { active = false }
@@ -76,10 +94,10 @@ export function CampaignWorkspace() {
     let active = true
     const poll = async () => {
       try {
+        const sequence = ++generationReads.current.started
         const fresh = await getLatestGeneration(campaignId)
-        if (!active) return
+        if (!active || !publishGeneration(sequence, fresh)) return
         if (failed && fresh?.id === generation?.id && fresh?.status === generation?.status) return
-        setGeneration(fresh)
         if (fresh && fresh.status !== 'running') {
           await refreshCampaign().catch(() => undefined)
         }
@@ -110,7 +128,7 @@ export function CampaignWorkspace() {
     refreshCampaign,
     generation,
     refreshGeneration,
-    trackGeneration: setGeneration,
+    trackGeneration,
   } : null, [campaign, generation])
 
   if (error) return <div className="global-page"><ErrorState message={error} /></div>
