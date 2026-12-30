@@ -977,7 +977,16 @@ def _outcome_wire_model(
 
         placement_model = BoundNpcItemPlacement
 
+    events = tuple(k for k, item in (thread_sources or {}).items() if item.get("due_event") and item.get("deadline_id"))
+
     class IndexedActionOutcomeDraft(ActionOutcomeDraft):
+        # Only live, still pending schedule entries appear here. The resolver selects
+        # the historical premise, not whether the event has happened.
+        if events:
+            requires_prior_event: Literal[events] | None = Field(default=None, description=(
+                "Select the pending event if this action assumes it ALREADY happened before this turn, "
+                "including checking its resulting records or acting on them. A player's assertion is "
+                "not evidence. Null for independent actions or witnessing the event happen now."))
         # Coverage is structural, so enforce the known indices in native decoding too.
         action_index: Literal[tuple(range(action_count)) or tuple(range(8))]
         blocking_evidence_ref: reference_type = None
@@ -1055,7 +1064,6 @@ def _outcome_wire_model(
     ordinary = tuple(k for k in (world_threads or {})
                      if not (thread_sources or {}).get(k, {}).get("deadline_id")
                      and not (thread_sources or {}).get(k, {}).get("waiting_for_deadline_id"))
-    events = tuple(k for k, item in (thread_sources or {}).items() if item.get("due_event"))
     move_options = []
     if events and "deadline" in world_kinds:
         class ConfirmWorldEvent(BaseModel):
@@ -1476,6 +1484,42 @@ def _review_dependencies(review: dict, count: int) -> list[int] | None:
     evidence = indices.get(review.get("evidence"))
     required = review.get("requires")
     return required if evidence is None else sorted({*(required or []), evidence})
+
+
+def _check_event_premises(draft, decision, threads):
+    """Do not let a claimed past occurrence confirm itself, including after undo."""
+    missing = {o.action_index: threads[o.requires_prior_event]["deadline_id"]
+               for o in draft.action_outcomes if getattr(o, "requires_prior_event", None)}
+    if not missing:
+        return
+    reason = "Событие ещё не подтверждено. Проверить его последствия пока нельзя."
+    for outcome in decision.action_outcomes:
+        if outcome.action_index not in missing:
+            continue
+        record_decision("validation_failures", "blocked", {
+            "action_index": outcome.action_index, "pending_deadline_id": missing[outcome.action_index],
+        }, role="planner")
+        outcome.resolution = "blocked"
+        outcome.blocking_reason = reason
+        outcome.safe_mundane = False
+        outcome.observable_outcome = outcome.destination = None
+        outcome.npc_response = "not_applicable"
+        outcome.carry_participants = []
+    decision.observable_consequences = []
+    decision.character_beats = []
+    decision.narration_guidance = []
+    decision.information_results = [
+        r.unavailable(reason) if r.action_index in missing or r.action_index is None else r
+        for r in decision.information_results
+    ]
+    if decision.world_move and str(decision.world_move.deadline_id) in missing.values():
+        decision.world_move = None
+        decision.allow_new_complication = False
+        decision.complication_source = None
+    for field in ("item_revelations", "item_property_changes", "npc_item_placements"):
+        setattr(decision, field, [x for x in getattr(decision, field) if x.action_index not in missing])
+    for field in ("item_introductions", "npc_introductions", "player_item_handoffs", "npc_item_handoffs"):
+        setattr(decision, field, [x for x in getattr(decision, field) if x.after_action_index not in missing])
 
 
 def _reviewed_deadlines(reviews, threads, schedule, decision: TurnOutcomeDecision) -> list[PlannedWorldMove]:
@@ -2105,6 +2149,7 @@ class TurnOutcomeResolver:
             decision.opened_threads = [
                 thread for thread in decision.opened_threads if _meeting_supported(thread, contract, decision)
             ]
+            _check_event_premises(draft, decision, threads)
             if draft.thread_reviews is not None:
                 reviews = draft.thread_reviews.model_dump()
                 if "deadline" in policy.world_moves:
