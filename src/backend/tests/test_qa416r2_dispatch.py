@@ -5,10 +5,10 @@ from types import SimpleNamespace
 import pytest
 from sqlalchemy import select
 
-from app.db.tables import Campaign, Item, Turn
+from app.db.tables import Campaign, EventParticipant, Item, Turn
 from app.db.truth_engine_table import TruthEventRecord
 from app.models.turn_authority import TurnAuthority
-from app.models.session_zero_interview import SessionZeroDeadline, SessionZeroInterviewDraft, SessionZeroStarterItem
+from app.models.session_zero_interview import SessionZeroDeadline, SessionZeroInterviewDraft, SessionZeroStarterItem, SessionZeroStarterNPC
 from app.services.authority_narration_pipeline import AuthorityNarrationPipeline, AuthorityNarrationResult
 from app.services.playable_bootstrap import PlayableBootstrapService
 from app.services.starter_item_custody import reconcile_starter_item_custody
@@ -22,15 +22,23 @@ pytestmark = pytest.mark.product_contract
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("intercept,fail", [(False, False), (True, False), (False, True)])
-async def test_dispatch_uses_exact_starting_item_and_undo_restores_placement(file_db, monkeypatch, intercept, fail):
+@pytest.mark.parametrize("intercept,fail,keeper", [
+    (False, False, False), (False, False, True), (True, False, False), (False, True, False),
+])
+async def test_dispatch_uses_exact_starting_item_and_undo_restores_placement(file_db, monkeypatch, intercept, fail, keeper):
     due = dict(DUE, consequence="Получатель забирает свёрток за пределы пристани.")
     draft = SessionZeroInterviewDraft()
     draft.world.scheduled_deadlines = [SessionZeroDeadline.model_validate(due)]
     draft.world.starter_items = [SessionZeroStarterItem(canonical_name="Свёрток", initial_placement="На полке")]
 
+    if keeper:
+        draft.world.starter_npcs = [
+            SessionZeroStarterNPC(role="Кладовщик", name="Йонас", name_kind="personal", present_at_start=True)
+        ]
+
     async def bind(*args, **kwargs):
-        return {"items": [{"item_index": 0, "holder": "unowned", "npc_index": None,
+        return {"items": [{"item_index": 0, "holder": "npc" if keeper else "unowned",
+                           "npc_index": 0 if keeper else None,
                            "dispatch_at": 0, "source": "Выдача по расписанию"}]}
 
     frozen = await reconcile_starter_item_custody(SimpleNamespace(generate_json=bind), None, None, draft, [])
@@ -39,6 +47,9 @@ async def test_dispatch_uses_exact_starting_item_and_undo_restores_placement(fil
         hero = (await session.get(Campaign, str(cid))).player_character_id
         key = await PlayableBootstrapService(session)._ensure_structured_item(
             cid, hall, hero, frozen.world.starter_items[0])
+        initial = await session.get(Item, str(key))
+        owner, location = initial.current_owner_id, initial.current_location_id
+        assert bool(owner) == keeper
         if intercept:
             item = await session.get(Item, str(key))
             item.current_location_id, item.current_owner_id = None, hero
@@ -84,11 +95,14 @@ async def test_dispatch_uses_exact_starting_item_and_undo_restores_placement(fil
         assert authority["world_move"]["dispatches"][0]["item_id"] == str(key)
         records = list(await session.scalars(select(TruthEventRecord).where(
             TruthEventRecord.source_kind == "executor_receipt", TruthEventRecord.status == "active")))
-        [receipt] = [json.loads(r.payload_json) for r in records if json.loads(r.payload_json).get("item_id")==str(key)]
-        assert receipt["item_operation"] == "dispatch"
+        [event] = [r for r in records if json.loads(r.payload_json).get("item_id") == str(key)]
+        assert json.loads(event.payload_json)["item_operation"] == "dispatch"
+        participants = set(await session.scalars(select(EventParticipant.entity_id).where(
+            EventParticipant.event_id == event.event_id)))
+        assert participants == {str(key), owner} - {None}
         assert await TurnUndoService(session).undo_last_pair(cid)
         await session.commit()
     async with file_db() as session:
         item = await session.get(Item, str(key))
-        assert (item.current_location_id, item.placement_detail) == (str(hall), "На полке")
+        assert (item.current_owner_id, item.current_location_id, item.placement_detail) == (owner, location, "На полке")
         assert await WorldMomentumService(session).scheduled_deadlines(cid)

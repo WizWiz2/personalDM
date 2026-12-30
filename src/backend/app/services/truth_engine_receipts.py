@@ -285,9 +285,14 @@ class StructuredReceiptEventCompiler:
                 )
             )
 
+        # An autonomous dispatch belongs to the recorded keeper, if any.
+        # A player turn can advance the clock without the hero handling the item.
+        actor_id = player_id
+        if step.item_operation == "dispatch":
+            actor_id = UUID(step.item_previous_owner_id) if step.item_previous_owner_id else None
         participants: list[UUID] = []
         for participant in (
-            player_id,
+            actor_id,
             item_id,
             UUID(step.item_result_owner_id) if step.item_result_owner_id else None,
         ):
