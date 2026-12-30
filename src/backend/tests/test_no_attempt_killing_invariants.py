@@ -20,13 +20,18 @@ def test_a_property_effect_without_its_subject_is_not_a_representable_local_acti
     context = [ChatMessage(role="system", content=(
         f"Player-owned items: Кошель [id={item}]\nPhysically present characters: Тарин [id={uuid4()}]"))]
     schema = _intent_wire_model(context).model_json_schema()
+    checked = set()
     for name, model in schema["$defs"].items():
-        effects = set(model.get("properties", {}).get("expected_effect", {}).get("enum", []))
-        if effects & {"item_change", "item_read"} and "contribution_kind" in model["properties"] \
-                and model["properties"]["contribution_kind"].get("const") != "speech" \
-                and model["properties"]["contribution_kind"].get("enum") != ["speech"]:
-            subject = model["properties"]["subject_item_id"]
+        fields = model.get("properties", {})
+        if "action_type" not in fields:
+            continue  # Speech can mention an item without acting on it.
+        effect = fields.get("expected_effect", {})
+        effects = {effect.get("const"), *effect.get("enum", [])} & {"item_change", "item_read"}
+        if effects:
+            subject = fields["subject_item_id"]
             assert "anyOf" not in subject and "subject_item_id" in model["required"], name
+            checked.update(effects)
+    assert checked == {"item_change", "item_read"}
 
 
 def test_success_without_a_typed_effect_or_errand_target_is_not_an_attempt_killer():

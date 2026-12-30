@@ -680,7 +680,10 @@ def test_quote_and_kind_precede_actor_on_the_model_schema() -> None:
     for ref in action_refs:
         name = ref.rsplit("/", 1)[-1]
         definition = schema["$defs"][name]
-        assert list(definition["properties"])[:2] == ["evidence_quote", "contribution_kind"]
+        fields = list(definition["properties"])
+        kind = "action_type" if "action_type" in fields else "contribution_kind"
+        assert fields[:3] == ["evidence_quote", kind, "actor_id"]
+        assert kind in definition["required"]
         assert "actor_id" in definition["required"]
 
 

@@ -229,17 +229,25 @@ class PlayerIntentContractDraft(BaseModel):
     named_absent_people: list[str] = Field(default_factory=list, max_length=2)
 
 
-class _ActionWire(BaseModel):
+_ActorId = Annotated[str, Field(
+    description="ID of who performs it: the controlled character, or the person asked to do it."
+)]
+
+
+class _EntryWire(BaseModel):
     model_config = ConfigDict(extra="forbid")
     evidence_quote: str = Field(
         max_length=500, description="Shortest exact verbatim span of the human input for this entry."
     )
+
+
+class _ActionWire(_EntryWire):
+    # Commit to the act before choosing its performer, including in constrained decoding.
+    action_type: IntentActionType
     # Physical variants already carry action_type. Keep accepting older explicit
     # constants, but do not spend output tokens generating a second discriminator.
     contribution_kind: SkipJsonSchema[Literal["world_action"]] = "world_action"
-    actor_id: str = Field(
-        description="ID of who performs it: the controlled character, or the person asked to do it."
-    )
+    actor_id: _ActorId
     intent: str = Field(
         min_length=2,
         max_length=500,
@@ -329,14 +337,16 @@ class _PropertyActionWire(_LocalActionWire):
     expected_effect: Literal["item_change", "item_read"]
 
 
-class _DelegatedWire(_ActionWire):
+class _DelegatedWire(_EntryWire):
     contribution_kind: Literal["delegated"]
+    actor_id: _ActorId
     intent: str = Field(min_length=2, max_length=500,
                         description="What the player asks the master to invent for the hero.")
 
 
-class _SpeechWire(_ActionWire):
+class _SpeechWire(_EntryWire):
     contribution_kind: Literal["speech", "future_commitment"]
+    actor_id: _ActorId
     intent: str = Field(min_length=2, max_length=500, description="What is said, paraphrased.")
     expected_effect: Literal["ordinary", "item_read", "presence_check", "fetch_person"]
     subject_item_id: UUID | None = None
