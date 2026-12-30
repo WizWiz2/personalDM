@@ -47,7 +47,8 @@ class StreamingValidation:
         self._first_batch_chars = FIRST_BATCH_CHARS if first_batch_chars is None else first_batch_chars
         self._on_verified = on_verified
         self._text = ""
-        self._dispatched = 0
+        self._segmented = self._dispatched = 0
+        self._pending: int | None = None
         self._tasks: list[asyncio.Task] = []
         self._ends: list[int] = []
         self._verified = 0
@@ -59,12 +60,20 @@ class StreamingValidation:
 
     def feed(self, token: str) -> None:
         self._text += token
-        cut = _last_sentence_end(self._text, self._dispatched)
+        cut = _last_sentence_end(self._text, self._segmented)
         threshold = self._batch_chars if self._tasks else self._first_batch_chars
-        if len(self._text[self._dispatched:cut].strip()) >= threshold:
+        if len(self._text[self._segmented:cut].strip()) < threshold:
+            return
+        self._segmented = cut
+        # Keep writing while the last check is in flight. A second ready group completes
+        # the pair immediately; never buffer an unbounded tail or delay the first sentence.
+        if self._pending is None and self._tasks and not self._tasks[-1].done():
+            self._pending = cut
+        else:
             self._dispatch(cut)
 
     def _dispatch(self, cut: int) -> None:
+        self._pending = None
         batch, prefix = self._text[self._dispatched:cut].strip(), self._text[:self._dispatched].strip()
         self._dispatched = cut
         if batch:
@@ -74,6 +83,9 @@ class StreamingValidation:
             task.add_done_callback(self._advance)
 
     def _advance(self, _done: asyncio.Task) -> None:
+        # If the narrator pauses, keep checking as soon as the most recent request finishes.
+        if self._pending is not None and self._tasks[-1].done():
+            self._dispatch(self._pending)
         verified = self._verified
         while verified < len(self._tasks):
             task = self._tasks[verified]
@@ -106,6 +118,7 @@ class StreamingValidation:
         )
 
     def cancel(self) -> None:
+        self._pending = None
         self._on_verified = None  # Completed tasks can still have queued callbacks.
         for task in self._tasks:
             task.cancel()
