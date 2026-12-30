@@ -37,7 +37,7 @@ async def test_dispatch_uses_exact_starting_item_and_undo_restores_placement(fil
         ]
 
     async def bind(*args, **kwargs):
-        return {"items": [{"item_index": 0, "holder": "npc" if keeper else "unowned",
+        return {"items": [{"item_index": 0, "location_at": None, "holder": "npc" if keeper else "unowned",
                            "npc_index": 0 if keeper else None,
                            "dispatch_at": 0, "source": "Выдача по расписанию"}]}
 

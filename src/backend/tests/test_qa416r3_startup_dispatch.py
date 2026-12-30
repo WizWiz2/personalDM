@@ -10,6 +10,7 @@ from uuid import UUID
 import pytest
 from sqlalchemy import select
 
+from app.db.campaign_setup_table import CampaignSetup
 from app.db.tables import Entity, Event, Item, Turn
 from app.db.truth_engine_table import TruthEventRecord
 from app.models.campaign import CampaignCreate
@@ -42,20 +43,22 @@ SCHEDULE = [
 ]
 
 
-async def _finish(file_db, *, cargo, review=False):
+async def _finish(file_db, *, cargo, review=False, schedule=SCHEDULE, locations=(), local_name=LOCAL):
     async with file_db() as session:
         cid = (await CampaignService(session).create_campaign(CampaignCreate(name="Рейс"))).id
         setup = SessionZeroService(session)
         interview = SessionZeroInterviewState.model_validate({"draft": {
             "world": {"setting_name": "Ночной рейс", "starting_location_name": OPENING,
                       "starting_situation": "До прибытия лоцмана в рубке дежурит штурман.",
-                      "starter_presence_confirmed": True, "scheduled_deadlines": SCHEDULE,
-                      "starter_items": [{"canonical_name": LOCAL, "initial_placement": "На столе"},
+                      "starter_presence_confirmed": True, "starter_locations": list(locations),
+                      "scheduled_deadlines": schedule,
+                      "starter_items": [{"canonical_name": local_name, "initial_placement": "На столе"},
                                         {"canonical_name": CARGO, **cargo}]},
             "character": {"name": "Нина", "description": "Старший штурман.",
                           "first_goal": "Сверить накладную."}}})
         await setup.update(cid, SessionZeroUpdate(custom_fields={
             SessionZeroInterviewService.STATE_KEY: interview.model_dump(mode="json")}))
+        await session.commit()
         service = SessionZeroInterviewService(session)
         if review:
             from app.services.role_model_router import ModelRole
@@ -64,11 +67,11 @@ async def _finish(file_db, *, cargo, review=False):
             service._router.resolve = resolve
             service._agent.respond = AsyncMock(return_value=SessionZeroInterviewModelDecision(
                 assistant_message="Начинаем.", conversation_disposition="start_game"))
-            service._router.generate_json = AsyncMock(return_value={"items": [
+            service._router.generate_json = AsyncMock(return_value={"new_locations": [HOLD], "items": [
                 {"item_index": 0, "holder": "unowned", "npc_index": None, "dispatch_at": None,
-                 "location_name": OPENING, "source": "Журнал остаётся на столе."},
+                 "location_at": None, "source": "Журнал остаётся на столе."},
                 {"item_index": 1, "holder": "unowned", "npc_index": None, "dispatch_at": 1,
-                 "location_name": HOLD, "source": "Контейнер вывозит катер из грузового отсека."}]})
+                 "location_at": 0, "source": "Контейнер вывозит катер из грузового отсека."}]})
             decision = await service.answer(cid, "Журнал здесь. Контейнер в нижнем грузовом отсеке. "
                                              "Когда отойдёт катер, его заберут. Начинаем.")
             assert decision.ready_to_finalize
@@ -121,7 +124,11 @@ async def test_frozen_second_deadline_dispatch_then_undo(file_db, monkeypatch, r
             Turn.campaign_id == str(cid), Turn.role == "assistant", Turn.parent_turn_id.is_not(None), Turn.status == "active"))).one()
         truth = TurnAuthority.model_validate(json.loads(turn.context_snapshot)["turn_authority"])
         assert str(truth.world_move.deadline_id) == shipment["deadline_id"]
-        assert [str(i.item_id) for i in truth.world_move.dispatches] == [cargo]
+        [transfer] = truth.world_move.dispatches
+        assert (str(transfer.item_id), str(transfer.origin_id)) == (cargo, origin)
+        [receipt] = [r for r in truth.inventory_receipts() if r.get("item_operation") == "dispatch"]
+        assert (receipt["item_id"], receipt["item_previous_location_id"],
+                receipt["item_result_location_id"]) == (cargo, origin, None)
         physical = await observer.get(Item, cargo)
         assert (physical.current_location_id, physical.current_owner_id, physical.placement_detail) == (
             None, None, None)
@@ -147,3 +154,46 @@ async def test_frozen_second_deadline_dispatch_then_undo(file_db, monkeypatch, r
         assert await observer.get(Event, shipment["deadline_id"]) is None
         assert await WorldMomentumService(observer).scheduled_deadlines(cid) == [first, shipment]
 
+
+
+@pytest.mark.asyncio
+async def test_deadline_can_bind_remote_item_by_slot_despite_identical_display_names(file_db):
+    schedule = [SCHEDULE[0], {**SCHEDULE[1], "dispatch_items": [1]}]
+    cid, scene, opening = await _finish(file_db, schedule=schedule, locations=[HOLD],
+                                        cargo={"location_at": 0}, local_name=CARGO)
+    async with file_db() as observer:
+        hold = await _id(observer, cid, HOLD, "location")
+        items = (await observer.scalars(select(Item).join(Entity, Entity.id == Item.entity_id).where(
+            Entity.campaign_id == str(cid), Entity.canonical_name == CARGO))).all()
+        assert len(items) == 2
+        [local] = [i.entity_id for i in items if i.current_location_id == str(opening)]
+        [remote] = [i.entity_id for i in items if i.current_location_id == hold]
+        first, shipment = await WorldMomentumService(observer).scheduled_deadlines(cid)
+        assert not first.get("dispatches")
+        assert shipment["dispatches"] == [{"item_id": remote, "origin_id": hold, "keeper_id": None}]
+        state = await SceneStateService(observer).get(cid, scene)
+        assert UUID(local) in state.object_ids and UUID(remote) not in state.object_ids
+        setup = await SessionZeroService(observer).get(cid)
+        assert setup.custom_fields["starter_items"][1]["dispatch_at"] == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("cargo", "target"), [
+    ({"location_at": 0}, [1]),  # empty location catalog
+    ({}, [2]),                  # missing item slot
+    ({"present_at_start": False}, [1]),
+    ({"held_by_player": True}, [1]),
+    ({"dispatch_at": 0}, [1]),  # two different deadlines claim the same item
+    ({"dispatch_at": 3}, []),   # stale deadline index in an imported draft
+])
+async def test_invalid_start_cannot_publish_partial_canon(file_db, cargo, target):
+    schedule = [SCHEDULE[0], {**SCHEDULE[1], "dispatch_items": target}]
+    with pytest.raises(ValueError):
+        await _finish(file_db, schedule=schedule, cargo=cargo)
+    async with file_db() as observer:
+        [setup] = (await observer.scalars(select(CampaignSetup))).all()
+        assert setup.status == "draft"
+        assert not (await observer.scalars(select(Entity.id).where(
+            Entity.campaign_id == setup.campaign_id))).all()
+        assert not (await observer.scalars(select(Turn.id).where(
+            Turn.campaign_id == setup.campaign_id))).all()

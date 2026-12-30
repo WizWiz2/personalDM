@@ -22,6 +22,7 @@ from app.models.session_zero_interview import (
 from app.models.turn import ChatMessage
 from app.providers.llm_provider import LLMProviderError
 from app.services.role_model_router import ModelRole, RoleModelRouter
+from app.services.starter_item_custody import freeze_opening_world, reconcile_starter_item_custody
 from app.services.session_zero_agent import (
     SessionZeroAgent as _BaseSessionZeroAgent,
 )
@@ -405,6 +406,11 @@ class SessionZeroInterviewService(_BaseSessionZeroInterviewService):
 
         missing = self.missing_fields(merged)
         ready = finalize_requested and not missing
+        if ready:
+            merged = await reconcile_starter_item_custody(
+                self._router, self._provider, selection, merged, state.messages,
+            )
+            merged = merged.model_copy(update={"world": freeze_opening_world(merged.world)})
         assistant_message = self._safe_assistant_message(
             model_decision.assistant_message,
             ready=ready,

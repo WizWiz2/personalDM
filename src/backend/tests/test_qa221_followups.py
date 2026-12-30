@@ -126,7 +126,7 @@ async def test_starting_keeper_is_reconciled_before_item_materialization(db_sess
         "starter_items": [{"canonical_name": "Ключ от чердака", "initial_placement": "Висит на доске"}],
     }})
     router = SimpleNamespace(generate_json=AsyncMock(return_value={"items": [
-        {"item_index": 0, "holder": "npc", "npc_index": 0, "source": "Алиса распоряжается ключом"},
+        {"item_index": 0, "location_at": None, "holder": "npc", "npc_index": 0, "source": "Алиса распоряжается ключом"},
     ]}))
     corrected = await reconcile_starter_item_custody(router, None, None, draft,
         [{"role": "user", "content": "Алиса распоряжается ключом на доске и не разрешает снимать его без согласия."}])
@@ -151,7 +151,7 @@ async def test_opening_custody_does_not_invent_a_keeper_for_unowned_scenery():
         "starter_items": [{"canonical_name": "Старинный жетон", "initial_placement": "На полу"}],
     }})
     router = SimpleNamespace(generate_json=AsyncMock(return_value={"items": [
-        {"item_index": 0, "holder": "unowned", "npc_index": None, "source": "Жетон никому не принадлежит"},
+        {"item_index": 0, "location_at": None, "holder": "unowned", "npc_index": None, "source": "Жетон никому не принадлежит"},
     ]}))
     result = await reconcile_starter_item_custody(router, None, None, draft,
         [{"role": "user", "content": "У входа дежурит Осип. На полу лежит ничейный жетон."}])
@@ -165,7 +165,7 @@ async def test_opening_custody_rejects_an_invented_keeper_index():
         "starter_items": [{"canonical_name": "Старинный жетон"}],
     }})
     router = SimpleNamespace(generate_json=AsyncMock(return_value={"items": [
-        {"item_index": 0, "holder": "npc", "npc_index": 42, "source": "Нет такого NPC"},
+        {"item_index": 0, "location_at": None, "holder": "npc", "npc_index": 42, "source": "Нет такого NPC"},
     ]}))
     with pytest.raises(ValueError):
         await reconcile_starter_item_custody(router, None, None, draft, [])

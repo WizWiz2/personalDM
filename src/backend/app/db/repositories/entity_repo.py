@@ -13,8 +13,9 @@ from app.models.relationship import RelationshipRead
 
 
 class EntityRepository(BaseRepository):
-    async def create(self, campaign_id: UUID, data: EntityCreate) -> EntityRead:
+    async def create(self, campaign_id: UUID, data: EntityCreate, *, entity_id: UUID | None = None) -> EntityRead:
         db_entity = Entity(
+            id=str(entity_id) if entity_id is not None else None,
             campaign_id=str(campaign_id),
             entity_type=data.entity_type.value,
             canonical_name=data.canonical_name,

@@ -15,7 +15,8 @@ from app.models.character import CharacterCreate
 from app.models.entity import EntityCreate, EntityType
 from app.models.location import LocationCreate
 from app.models.scene_state import LocationExitCreate, SceneStateRead, SceneStateUpdate
-from app.models.session_zero_interview import SessionZeroStarterItem, SessionZeroStarterNPC
+from app.models.session_zero_interview import SessionZeroStarterItem, SessionZeroStarterNPC, SessionZeroWorldDraft
+from app.services.starter_item_custody import freeze_opening_world
 from app.services.entity_identity import identity_key
 from app.services.scene_state_service import SceneStateService
 
@@ -115,10 +116,20 @@ class PlayableBootstrapService:
         # Only explicitly agreed plot props become physical items.
         # Their identity/position is established in Session Zero, not inferred
         # by the narrator from the opening prose or the player's later wishes.
-        starter_items = await self._structured_starter_items(campaign_id)
-        for spec in starter_items:
+        opening = await self._item_contract(campaign_id)
+        for slot, spec in enumerate(opening.starter_items):
+            if not spec.present_at_start:
+                continue
+            origin = starting_location_id
+            if spec.location_at is not None:
+                origin = uuid5(campaign_id, f"session-zero:location:{spec.location_at}")
+                if await self._locations.get_by_id(origin) is None:
+                    await self._locations.create(campaign_id, LocationCreate(
+                        canonical_name=opening.starter_locations[spec.location_at],
+                        custom_fields={"source": self.STRUCTURED_SOURCE}), entity_id=origin)
             new_id = await self._ensure_structured_item(
-                campaign_id, starting_location_id, player_character_id, spec,
+                campaign_id, origin, player_character_id, spec,
+                item_id=uuid5(campaign_id, f"session-zero:item:{slot}"),
             )
             if new_id is not None and created_object_id is None:
                 created_object_id = new_id
@@ -189,25 +200,13 @@ class PlayableBootstrapService:
                 parsed.append(spec)
         return True, parsed
 
-    async def _structured_starter_items(
-        self, campaign_id: UUID,
-    ) -> list[SessionZeroStarterItem]:
+    async def _item_contract(self, campaign_id: UUID) -> SessionZeroWorldDraft:
         row = await self._setups.get(campaign_id)
-        if row is None:
-            return []
-        custom = self._setups.decode_dict(row.custom_fields)
-        raw = custom.get("starter_items", [])
-        if not isinstance(raw, list):
-            raise ValueError("Structured starter item contract is malformed")
-        try:
-            return [
-                SessionZeroStarterItem.model_validate(item)
-                for item in raw[:6]
-                if isinstance(item, dict)
-                and item.get("present_at_start", True)
-            ]
-        except ValueError as exc:
-            raise ValueError("Structured starter item contract is malformed") from exc
+        custom = self._setups.decode_dict(row.custom_fields) if row is not None else {}
+        return freeze_opening_world(SessionZeroWorldDraft.model_validate({
+            key: custom[key] for key in ("starter_items", "starter_locations", "scheduled_deadlines")
+            if key in custom
+        }))
 
     async def _ensure_structured_item(
         self,
@@ -215,13 +214,11 @@ class PlayableBootstrapService:
         location_id: UUID,
         player_character_id: UUID,
         spec: SessionZeroStarterItem,
+        *,
+        item_id: UUID | None = None,
     ) -> UUID | None:
-        # Do not steal or respawn an existing item when bootstrapping is retried.
-        existing = await self._entities.list_by_campaign(
-            campaign_id, entity_type="item",
-        )
-        if any(identity_key(item.canonical_name) == identity_key(spec.canonical_name)
-               for item in existing):
+        # Retries must neither steal nor respawn an item. Display names are not IDs.
+        if item_id is not None and await self._entities.get_by_id(item_id) is not None:
             return None
         owner_id = player_character_id if spec.held_by_player else None
         if spec.held_by_npc:
@@ -252,6 +249,7 @@ class PlayableBootstrapService:
                     "initial_placement": spec.initial_placement,
                 },
             ),
+            entity_id=item_id,
         )
         self._session.add(
             Item(

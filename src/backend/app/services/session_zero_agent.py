@@ -33,7 +33,7 @@ from app.services.starter_identity import (
     apply_established_starter_names,
     reconcile_starter_npcs,
 )
-from app.services.starter_item_custody import reconcile_starter_item_custody
+from app.services.starter_item_custody import freeze_opening_world, reconcile_starter_item_custody
 
 
 class SessionZeroInterviewIncompleteError(ValueError):
@@ -140,7 +140,11 @@ class SessionZeroAgent:
 - world.starter_items — до шести уникальных физических предметов, чьё существование
   и место прямо согласованы в начальной сцене: жетон на теле, письмо на столе,
   ключ в руке героя. Для каждого сохрани canonical_name, description и
-  initial_placement (где именно находится в пределах сцены).
+  initial_placement (полка, стол и т.п.). Если стартовый предмет физически существует в
+  другой согласованной комнате, добавь её в starter_locations и укажи индекс location_at. Не ставь туда
+  деталь мебели и не переноси к герою груз из трюма. Если наступление дедлайна
+  точно отправляет предмет из мира игры, укажи индекс предмета из starter_items в dispatch_items
+  этого дедлайна. Простое упоминание или зависящая от героя возможность — не выдача.
 - held_by_player=true, если предмет при герое на старте: на теле, в сумке, в руке.
 - held_by_npc — точное имя из starter_npcs, если NPC держит предмет или распоряжается им
   (включая почту у хозяйки на конторке). Не заменяй владельца текстом initial_placement.
@@ -637,6 +641,16 @@ class SessionZeroInterviewService:
         starter_people = [
             npc.name or npc.role for npc in world.starter_npcs if npc.present_at_start
         ]
+        opening_items = []
+        for item in world.starter_items:
+            if not item.present_at_start:
+                continue
+            location = world.starting_location_name
+            if item.location_at is not None:
+                location = (world.starter_locations[item.location_at]
+                            if item.location_at < len(world.starter_locations) else None)
+            opening_items.append(f"{item.canonical_name} ({location or 'место не уточнено'}; "
+                                 f"{item.initial_placement or 'положение не уточнено'})")
         return "\n".join(
             [
                 f"Мир: {world.world_summary or world.setting_name or '—'}",
@@ -664,10 +678,7 @@ class SessionZeroInterviewService:
                     for deadline in world.scheduled_deadlines
                 ) or "не установлены"),
                 f"Кто уже в стартовой сцене: {'; '.join(starter_people) or 'никого кроме героя'}",
-                "Сюжетные предметы в стартовой сцене: " + ("; ".join(
-                    f"{item.canonical_name} ({item.initial_placement or 'расположение не уточнено'})"
-                    for item in world.starter_items if item.present_at_start
-                ) or "не установлены"),
+                f"Предметы на старте: {'; '.join(opening_items) or 'не установлены'}",
             ]
         )
 
@@ -679,7 +690,8 @@ class SessionZeroInterviewService:
         if missing:
             raise SessionZeroInterviewIncompleteError(missing)
 
-        world = state.draft.world
+        world = freeze_opening_world(state.draft.world)
+        state.draft = state.draft.model_copy(update={"world": world})
         character = state.draft.character
         try:
             location = await self._locations.create(
@@ -723,9 +735,10 @@ class SessionZeroInterviewService:
             custom["scheduled_deadlines"] = [
                 deadline.model_dump(mode="json") for deadline in world.scheduled_deadlines
             ]
+            custom["starter_locations"] = list(world.starter_locations)
             custom["starter_items"] = [
                 item.model_dump(mode="json")
-                for item in world.starter_items if item.present_at_start
+                for item in world.starter_items
             ]
             await self._session_zero.update(
                 campaign_id,

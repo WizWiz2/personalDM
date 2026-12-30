@@ -10,9 +10,10 @@ from app.models.location import LocationCreate, LocationRead, LocationUpdate
 
 
 class LocationRepository(BaseRepository):
-    async def create(self, campaign_id: UUID, data: LocationCreate) -> LocationRead:
+    async def create(self, campaign_id: UUID, data: LocationCreate, *, entity_id: UUID | None = None) -> LocationRead:
         await self._validate_parent(campaign_id, data.parent_location_id)
         db_entity = Entity(
+            id=str(entity_id) if entity_id is not None else None,
             campaign_id=str(campaign_id),
             entity_type=EntityType.LOCATION.value,
             canonical_name=data.canonical_name,

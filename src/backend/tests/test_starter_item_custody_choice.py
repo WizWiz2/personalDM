@@ -15,7 +15,7 @@ async def test_custody_is_chosen_for_every_opening_item_and_carried_means_player
     async def generate_json(provider, selection, messages, **kw):
         model = kw["response_model"]
         seen["holders"] = model.model_json_schema()["$defs"]["CustodyBinding"]["properties"]["holder"]["enum"]
-        return {"items": [{"item_index": 0, "holder": "player", "npc_index": None, "source": "при Тарине"}]}
+        return {"items": [{"item_index": 0, "location_at": None, "holder": "player", "npc_index": None, "source": "при Тарине"}]}
 
     purse = SessionZeroStarterItem(canonical_name="Кошель", initial_placement="При Тарине", quantity=5)
     draft = SimpleNamespace(world=SimpleNamespace(

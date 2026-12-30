@@ -1,8 +1,12 @@
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+
+
+StarterSlot = Annotated[int, Field(ge=0, le=5)]
+LocationLabel = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=160)]
 
 
 class SessionZeroStarterNPC(BaseModel):
@@ -48,6 +52,9 @@ class SessionZeroDeadline(BaseModel):
     due_phase: Literal["dawn", "morning", "day", "evening", "night"] | None = None
     due_event: ScheduledWorldEvent | None = None
     consequence: str = Field(min_length=12, max_length=1000)
+    dispatch_items: list[StarterSlot] = Field(default_factory=list, max_length=6, description=(
+        "Zero-based starter_items slots this agreed occurrence physically removes "
+        "from the mapped world. No optional future handoffs or mere references."))
 
     @model_validator(mode="after")
     def one_condition(self):
@@ -65,6 +72,9 @@ class SessionZeroStarterItem(BaseModel):
     model_config = ConfigDict(extra="forbid")
     canonical_name: str = Field(min_length=2, max_length=120)
     description: str | None = Field(default=None, max_length=800)
+    location_at: StarterSlot | None = Field(default=None, description=(
+        "Index in starter_locations for an established remote item, null for the hero's "
+        "starting scene or a carried item. Not a shelf/placement detail."))
     initial_placement: str | None = Field(default=None, max_length=300)
     dispatch_at: int | None = Field(default=None, ge=0, le=3)
     held_by_player: bool = False
@@ -110,6 +120,8 @@ class SessionZeroWorldDraft(BaseModel):
         ),
     )
     starter_presence_confirmed: bool = False
+    starter_locations: list[LocationLabel] = Field(default_factory=list, max_length=6, description=(
+        "Named opening locations other than the hero's starting place, in stable slot order."))
     starter_items: list[SessionZeroStarterItem] = Field(default_factory=list, max_length=6)
     starting_exit_allowed: bool = Field(
         default=False,
@@ -160,6 +172,7 @@ class SessionZeroWorldPatch(BaseModel):
     starting_scene_title: str | None = None
     starter_npcs: list[SessionZeroStarterNPC] | None = None
     starter_presence_confirmed: bool | None = None
+    starter_locations: list[LocationLabel] | None = Field(default=None, max_length=6)
     starter_items: list[SessionZeroStarterItem] | None = None
     starting_exit_allowed: bool | None = None
 
