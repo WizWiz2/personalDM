@@ -23,6 +23,7 @@ class LinguisticIntentAnalysis:
     uniform_action_role: ActorRole | None = None
     action_roles: tuple[ActorRole | None, ...] = ()
     imperative_clauses: tuple[str, ...] = ()
+    quoted_actions: tuple[int, ...] = ()
     information_request_only: bool | None = None
     information_recipient: InformationRecipient | None = None
 
@@ -157,10 +158,8 @@ class LinguisticIntentAnalyzer:
                 return True
         return False
 
-    def stated_acts(self, player_input: str) -> tuple[str, ...]:
-        """Clauses of the speaker's own finite predicates outside quoted speech: each stated act the
-        intent must map to an entry (REPORT14 p10 «иду обратно на пристань»)."""
-        doc = self.pipeline(player_input)
+    @staticmethod
+    def _quoted_tokens(doc):
         quoted, depth = set(), 0
         for token in doc:
             if token.is_quote:
@@ -168,6 +167,12 @@ class LinguisticIntentAnalyzer:
                     depth + 1 if token.is_left_punct else max(0, depth - 1)
             elif depth:
                 quoted.add(token.i)
+        return quoted if not depth else set()
+
+    def stated_acts(self, player_input: str) -> tuple[str, ...]:
+        """Clauses of the speaker's own predicates outside quoted speech."""
+        doc = self.pipeline(player_input)
+        quoted = self._quoted_tokens(doc)
         predicates = {token.i for token in doc if token.pos_ in {"VERB", "AUX"}
                       and token.dep_ in {"ROOT", "conj"} and token.i not in quoted
                       and self._values(token, "Person").intersection({"1", "First"})}
@@ -206,6 +211,21 @@ class LinguisticIntentAnalyzer:
             for evidence in (action_evidence or [])
         )
 
+        quoted = self._quoted_tokens(doc)
+        quoted_actions = []
+        if quoted:
+            for i, evidence in enumerate(action_evidence or ()):
+                # Ambiguous repeated spans cannot establish a speech boundary.
+                if not evidence or player_input.count(evidence) != 1:
+                    continue
+                start = player_input.index(evidence)
+                span = doc.char_span(start, start + len(evidence), alignment_mode="expand")
+                if span and all(t.i in quoted or t.is_quote for t in span) and any(
+                    t.pos_ in {"VERB", "AUX"} and self._values(t, "Person").intersection({"1", "First"})
+                    for t in span
+                ):
+                    quoted_actions.append(i)
+
         sentences = [sentence for sentence in doc.sents if sentence.text.strip()]
         all_interrogative = bool(sentences) and all(
             self._is_interrogative_sentence(sentence) for sentence in sentences
@@ -219,6 +239,7 @@ class LinguisticIntentAnalyzer:
                 uniform_action_role=uniform_role,
                 action_roles=action_roles,
                 imperative_clauses=imperative_clauses,
+                quoted_actions=tuple(quoted_actions),
                 information_request_only=True,
                 information_recipient=recipient,
             )
@@ -227,6 +248,7 @@ class LinguisticIntentAnalyzer:
             uniform_action_role=uniform_role,
             action_roles=action_roles,
             imperative_clauses=imperative_clauses,
+            quoted_actions=tuple(quoted_actions),
         )
 
 

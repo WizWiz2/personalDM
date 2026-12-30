@@ -70,7 +70,8 @@ Also preserve every explicit negative action boundary there (e.g. inspect withou
 sensory description is not permission to perform a prohibited voluntary action.
 Every utterance or act is one entry. Fill evidence_quote first (verbatim span of THIS entry's
 predicate), then contribution_kind by meaning: speech = asking, answering, telling, greeting,
-naming oneself, even in imperative form; world_action = a physical attempted act (travel,
+naming oneself, even in imperative form; future_commitment = promising or describing a future
+act in speech, never permission to execute it now. A committed attempt now is world_action = a physical attempted act (travel,
 inspection, manipulation, inventory, rest), kept even when it may fail; delegated = the player
 asks the master to invent the hero's own act, words or choice instead of stating it ("придумай,
 что я отвечу", "опиши, что я делаю — выдумывай"). Only the player authors the hero: a delegated
@@ -170,7 +171,7 @@ class PlayerActionIntentDraft(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     evidence_quote: str = ""
-    contribution_kind: Literal["world_action", "speech", "delegated"] = "world_action"
+    contribution_kind: Literal["world_action", "speech", "future_commitment", "delegated"] = "world_action"
     actor_id: str | None = None
     action_type: IntentActionType = "other"
     actor_role: Literal["speaker", "addressee"] = "speaker"
@@ -335,7 +336,7 @@ class _DelegatedWire(_ActionWire):
 
 
 class _SpeechWire(_ActionWire):
-    contribution_kind: Literal["speech"]
+    contribution_kind: Literal["speech", "future_commitment"]
     intent: str = Field(min_length=2, max_length=500, description="What is said, paraphrased.")
     expected_effect: Literal["ordinary", "item_read", "presence_check", "fetch_person"]
     subject_item_id: UUID | None = None
@@ -873,6 +874,14 @@ class PlayerIntentInterpreter:
             for action in draft.actions:
                 if not (action.actor_id and controlled_id):
                     action.actor_role = syntax.uniform_action_role
+        for i in getattr(syntax, "quoted_actions", ()):
+            act = draft.actions[i]
+            if act.actor_role == "speaker" and act.contribution_kind == "world_action":
+                act.contribution_kind = "future_commitment"
+        for act in draft.actions:
+            if act.contribution_kind == "future_commitment":
+                act.contribution_kind = "speech"
+                act.expected_effect = "ordinary"
         if any("contribution_kind" in a.model_fields_set for a in draft.actions):
             # Typed kinds decide; a summary flag cannot erase physical acts of a mixed turn.
             draft.information_request_only = all(a.contribution_kind == "speech" for a in draft.actions)
