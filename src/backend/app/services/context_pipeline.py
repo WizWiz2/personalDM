@@ -130,13 +130,31 @@ class SceneStateContextProvider:
             f"{name} [id={entity_id}]"
             for entity_id, name in zip(state.participant_ids, state.participant_names)
         ) or "none recorded"
+        witness_roles = ""
+        if isinstance(self._session, AsyncSession) and state.participant_ids:
+            import json
+            rows = (await self._session.execute(select(Entity.id, Entity.custom_fields).where(
+                Entity.campaign_id == str(request.campaign_id),
+                Entity.id.in_([str(i) for i in state.participant_ids]),
+            ))).all()
+            roles = {}
+            for entity_id, fields in rows:
+                try:
+                    role = json.loads(fields or "{}").get("role")
+                except (ValueError, AttributeError, TypeError):
+                    role = None
+                if role:
+                    roles[entity_id] = role
+            if roles:
+                witness_roles = "Present witness roles: " + json.dumps(roles, ensure_ascii=False) + "\n"
         section = (
             "[STRUCTURED ACTION REFERENCES]\n"
             + (f"Controlled character: {campaign.player_character_id}\n" if campaign else "")
             + f"Player-owned items: {owned}\n"
             + registered
             + f"Physically present characters: {present}\n"
-            "Planner inventory contract:\n"
+            + witness_roles
+            + "Planner inventory contract:\n"
             "- Any explicit take/drop/place/give that changes durable item ownership or location "
             "MUST be emitted as an inventory action_sequence step, even when it is the only "
             "committed world action in the turn.\n"

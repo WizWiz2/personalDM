@@ -99,6 +99,23 @@ class NarrationPublicationGuard:
         return None
 
     @classmethod
+    def unavailable_information_receipt(cls, authority: TurnAuthority) -> str | None:
+        """A failed pure inquiry can remain an explicit refusal, never an invented answer.
+
+        Do not use the general consequence projection here: it may contain the
+        planner's proposed testimony rather than the bound information result.
+        Mixed outcomes still need their normal narration/compensation path.
+        """
+        if (not authority.information_results
+                or any(result.status != "unavailable" for result in authority.information_results)
+                or authority.scene_disposition != "stay" or authority.executed_steps()
+                or cls._has_additional_effects(authority) or authority.identity_reveal_requested
+                or (authority.addressed_response and authority.addressed_response.request_outcome)):
+            return None
+        return "\n".join(f"«{result.question}» — ответа не получено."
+                         for result in authority.information_results)
+
+    @classmethod
     def movement_receipt(cls, authority: TurnAuthority) -> str | None:
         """Use only executor status and the actual location for a standalone travel result."""
         if (

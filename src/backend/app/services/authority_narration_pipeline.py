@@ -489,6 +489,9 @@ class AuthorityNarrationPipeline:
                 receipt = NarrationPublicationGuard.movement_receipt(authority)
                 source = "movement_receipt"
             if not receipt:
+                receipt = NarrationPublicationGuard.unavailable_information_receipt(authority)
+                source = "unavailable_information_receipt"
+            if not receipt:
                 raise NarrationRefused(reason)
             if run is None:
                 run = await audit.start_run(campaign_id, trigger_turn_id, scene_id, "", None)
@@ -662,6 +665,8 @@ class AuthorityNarrationPipeline:
             )]
             try:
                 contract = (json.dumps(frame, ensure_ascii=False, default=str) if frame is not None
+                            else json.dumps(authority.repair_payload(), ensure_ascii=False, default=str)
+                            if authority.information_results
                             else NarrationPublicationGuard.render_contract(authority))
             except NarrationPublicationError as exc:
                 return await recover(f"{reason}; {exc}", attempts, run)

@@ -29,10 +29,15 @@ async def remember_published_speech(session, authority, assistant, contract, bea
                     heard(listener, player, text)
     # What present NPCs saw happen is the typed outcome, never the prose: executed world steps,
     # observable consequences and facts this turn established in front of them.
+    witness_results = [r for r in authority.information_results if r.source == "witness"]
     if stationary:
         seen = [step["outcome"] for step in authority.executed_steps()
                 if step["status"] == "completed" and step["action_type"] != "observation" and step["outcome"]]
-        seen += list(authority.observable_consequences)
+        # Generic consequences have no source, and on inquiry turns a model may
+        # repeat rejected testimony there as if it were an independent observation.
+        # The executed receipts and typed facts still carry actual world effects.
+        if not witness_results:
+            seen += list(authority.observable_consequences)
         seen += [f"{fact.subject_name}: {fact.value}" for fact in authority.established_facts]
         for text in dict.fromkeys(item for item in seen if item):
             for listener in present_ids:
@@ -42,6 +47,31 @@ async def remember_published_speech(session, authority, assistant, contract, bea
                         "proposition": text, "status": "known", "confidence": 1.0,
                         "_canon": {"owner": "turn_response", "authority": "witnessed", "evidence": text},
                     }))
+    # Each successfully bound witness result is a character claim, never a
+    # witnessed objective fact. Physical cast IDs distinguish homonyms; do not
+    # recover an identity from a display label or infer listeners after travel.
+    cast = authority.physical_cast
+    current = {str(person.id) for person in cast if not person.before_departure} if cast is not None else {
+        str(listener) for listener in present_ids
+    }
+    departing = {str(person.id) for person in (cast or []) if person.before_departure}
+    for result in witness_results:
+        if result.status != "answered" or not result.speaker_id or not result.speaker_name:
+            continue
+        speaker = str(result.speaker_id)
+        if speaker == str(player):
+            continue
+        if result.before_departure:
+            if speaker not in departing:
+                continue
+        elif speaker not in current:
+            continue
+        listeners = {str(player)}
+        if stationary and not result.before_departure:
+            listeners |= current
+        for listener in sorted(listeners - {speaker}):
+            heard(listener, speaker, result.detail)
+
     # The granted beat certifies its speaker and exact span, with no second inference call.
     if (beat and beat.kind in {"speech", "refusal"} and authority.beat_owner_id
             and beat.cast_id == str(authority.beat_owner_id) and beat.evidence in assistant.content):

@@ -92,7 +92,10 @@ step, write the specific finding ONCE in answers.Qn.detail and use {"finding":"Q
 step's observable_outcome if the schema permits it. Use a normal outcome for distinct effects.
 Do not paraphrase that same finding again in observable_consequences.
 If unavailable give a specific reason. For registered documents copy the exact requested extract.
-Witnesses may err, lie or refuse. Attribute their claims only to the addressed speaker.
+Witnesses may err, lie or refuse. Each question has its own immutable witness_actor ID.
+Answer from that actor's perspective ONLY. For unresolved actor return unavailable.
+Never copy witness answer details into generic observable_consequences or character_beats.
+Witness answers are published only after actor and presence checks.
 Neither testimony nor text read from a document is evidence for established_facts.
 On these turns any independent fact must cite its own physical action index in requires.
 """
@@ -1446,7 +1449,7 @@ def _outcome_wire_model(
             return self
 
     result_model = ExactTurnOutcomeDecisionDraft
-    if action_count == 0:
+    if action_count == 0 and not any(q.source == "witness" for q in inquiries):
         # No executable action still needs one external result; NPC words are the narrator's.
         class ResponsiveTurnOutcomeDecisionDraft(ExactTurnOutcomeDecisionDraft):
             observable_consequences: list[str] = Field(min_length=1, max_length=4)
@@ -1477,6 +1480,14 @@ def _outcome_wire_model(
             fields["other"] = (list[relation_model], Field(default_factory=list, max_length=4 - len(fields)))
         reviews = create_model("BondDecisions", __config__=ConfigDict(extra="forbid"), **fields)
         result_model = create_model("ReviewedBonds", __base__=result_model, relationship_changes=(reviews, ...))
+    if any(q.source == "witness" for q in inquiries):
+        # Witness findings own speech; the strict provider sees no generic duplicate
+        # field. Accept old provider fixtures and discard their duplicate text below.
+        from pydantic.json_schema import SkipJsonSchema
+        result_model = create_model("TypedWitnessResult", __base__=result_model,
+            observable_consequences=(SkipJsonSchema[list[str]], Field(default_factory=list)),
+            character_beats=(SkipJsonSchema[list[str]], Field(default_factory=list)),
+            narration_guidance=(SkipJsonSchema[list[str]], Field(default_factory=list)))
     if inquiries:
         answers = create_model("InquiryAnswers", __config__=ConfigDict(extra="forbid"), **{
             # Questions and sources are already in the ordered frozen contract.
@@ -1967,6 +1978,13 @@ class TurnOutcomeResolver:
                     identity_key(name) == identity_key(contract.addressed_character_name or "")
                     for name in (known_cast or {}).values()
                 )
+            fixed_witness_only = bool(contract.inquiries and all(
+                q.source == "witness" and q.witness_actor is not None for q in contract.inquiries
+            ) and not contract.actions and not contract.npc_request_addressee_id)
+            if fixed_witness_only and not existing_addressee:
+                # A question with an explicit unresolved (or multi-person) target
+                # is not permission to introduce a replacement contact.
+                addressee_elsewhere = True
             moves = [a for a in contract.actions if a.action_type == "movement"]
             new_place = bool(moves and moves[-1].destination_location_id is None
                              and moves[-1].return_to_action_index is None)
@@ -2011,7 +2029,7 @@ class TurnOutcomeResolver:
                     for index, action in enumerate(contract.actions)
                     if action.action_type == "observation"
                 },
-                allow_introductions=not existing_addressee or bool(contract.actions),
+                allow_introductions=(not fixed_witness_only and not existing_addressee) or bool(contract.actions),
                 allow_name_revelation=not addressee_elsewhere and (
                     contract.identity_reveal_requested or not existing_addressee
                 ),
@@ -2168,10 +2186,30 @@ class TurnOutcomeResolver:
                 source = inquiry.action_index
                 action = contract.actions[source] if source is not None and source < len(contract.actions) else None
                 item = action.subject_item_id if action and inquiry.source == "document" else None
-                decision.information_results.append(InformationResult(
+                speaker_id = None
+                if inquiry.source == "witness":
+                    speaker_id = (inquiry.witness_actor if isinstance(inquiry.witness_actor, UUID)
+                                  else contract.addressed_character_id if inquiry.witness_actor is None else None)
+                result = InformationResult(
                     **inquiry.model_dump(), **answer.model_dump(), item_id=item,
-                    speaker_id=contract.addressed_character_id if inquiry.source == "witness" else None,
-                ))
+                    speaker_id=speaker_id,
+                )
+                if inquiry.source == "witness" and inquiry.witness_actor is not None and (
+                    speaker_id is None or str(speaker_id) not in present or str(speaker_id) == hero_id
+                ):
+                    result = result.unavailable("Собеседник не определён или отсутствует.")
+                decision.information_results.append(result)
+            if any(q.source == "witness" for q in contract.inquiries):
+                # Only independent structured outcomes can share a witness turn.
+                # Preserve the typed world move and completed action surface, never
+                # free-text duplicates that bypass witness validation.
+                decision.observable_consequences = list(dict.fromkeys([
+                    *[action.observable_outcome for action in decision.action_outcomes
+                      if action.observable_outcome],
+                    *([decision.world_move.outcome] if decision.world_move else []),
+                ]))
+                decision.character_beats = []
+                decision.narration_guidance = []
             request = draft.request_outcome
             if request is None and request_speaker_id and len(contract.actions) == 1:
                 action = contract.actions[0]

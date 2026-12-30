@@ -507,6 +507,20 @@ class TurnAuthority(BaseModel):
 
         def bind(result: InformationResult) -> InformationResult:
             if result.source == "witness":
+                if result.witness_actor is not None:
+                    if (result.status == "unavailable" and result.speaker_id is None):
+                        return result
+                    actor = result.witness_actor
+                    person = next((p for p in self.physical_cast or [] if p.id == actor), None)
+                    if (not person or person.id == self.player_character_id
+                            or result.speaker_id != actor
+                            or person.before_departure != result.before_departure
+                            or (not result.before_departure and any(
+                                step.get("status") in {"blocked", "skipped"}
+                                and step.get("action_type") == "movement" for step in steps))):
+                        return result.unavailable("Получить ответ от указанного собеседника не удалось.")
+                    return result.model_copy(update={"speaker_id": person.id, "speaker_name": person.name,
+                                                     "speaker_role": person.role})
                 if result.before_departure and result.speaker_id and result.speaker_name:
                     return result
                 if (not response or not response.speaker_id or response.speaker_id != self.beat_owner_id
@@ -615,10 +629,15 @@ class TurnAuthority(BaseModel):
         return {f"C{i}": member.model_dump(mode="json", exclude_defaults=True)
                 for i, member in enumerate(self.physical_cast or [])}
 
+    def information_catalog(self) -> dict[str, dict]:
+        """Stable turn-local inquiry references; names are not speaker identities."""
+        return {f"Q{i}": result.model_dump(mode="json", exclude_defaults=True)
+                for i, result in enumerate(self.information_results)}
+
     def validator_payload(self) -> dict:
         """Typed facts the four bans are judged against, and nothing else."""
         return {
-            **({"information_results": [r.model_dump(mode="json") for r in self.information_results]}
+            **({"information_results": self.information_catalog()}
                if self.information_results else {}),
             "player_character": self.player_character_name,
             "player_input": self.player_input,

@@ -123,8 +123,29 @@ def findings_model(authority: TurnAuthority, candidate_text: str, *, has_prefix:
             "One row per DISTINCT individuated person physically depicted, even if silent. "
             "The exact member of physical_cast with matching role, or null when unlisted. "
             "Never bind two different people to one cast member. Exclude mentions and anonymous crowds.")))
+    information = {}
+    if authority.information_results:
+        # Each Q key is required, even during a streaming batch. An absent key is
+        # not evidence that the question was left unanswered. This is a semantic
+        # audit of the prose, not a second set of outcomes.
+        claim = create_model(
+            "InquiryRendering", __config__=ConfigDict(extra="forbid"),
+            sentence=(Literal[sentences], ...),
+            kind=(Literal["answer", "unavailable"], ...),
+            source=(Literal["witness", "inspection", "document", "state"], ...),
+            speaker_ref=((Literal[tuple(authority.cast_catalog())] | None)
+                         if authority.cast_catalog() else type(None), ...),
+            faithful=(bool, Field(description="The result as rendered agrees with the typed detail; no new answer content.")),
+        )
+        audit = create_model(
+            "InquiryCoverage", __config__=ConfigDict(extra="forbid"),
+            **{key: (list[claim], Field(description=(
+                "Every candidate sentence that delivers or denies this answer; [] only when not rendered."
+            ))) for key in authority.information_catalog()},
+        )
+        information["inquiry_rendering"] = (audit, ...)
     return create_model(
-        "NarrationFindings", __base__=NarrationFindings, **physical,
+        "NarrationFindings", __base__=NarrationFindings, **physical, **information,
         violations=(list[found], Field(default_factory=list, max_length=12)),
         canon_conflicts=(list[conflict], Field(default_factory=list, max_length=12 if refs else 0)),
         non_story_sentences=(list[Literal[sentences]], Field(default_factory=list, max_length=12)),
@@ -172,11 +193,45 @@ def _expand(data: dict, candidate: str, authority: TurnAuthority, prefix: str = 
         identity_conflicts.append(NarrationViolation(
             violation_type="canon_conflict", evidence=anchor, correction=correction,
         ))
+    information_conflicts = []
+    cast = authority.cast_catalog()
+    for key, claims in (data.get("inquiry_rendering") or {}).items():
+        result = authority.information_results[int(key[1:])]
+        for claim in claims:
+            if claim["kind"] == "unavailable":
+                valid = result.status == "unavailable" and claim["faithful"]
+            else:
+                # A reply has no authority to resurrect a downgraded inquiry.
+                # For a witness, both the answer and its source are part of the
+                # outcome. Same-name cast members cannot substitute for the ID.
+                valid = (
+                    result.status == "answered" and claim["faithful"]
+                    and claim["source"] == result.source
+                    and (result.source != "witness" or
+                         (result.speaker_id is not None and
+                          cast.get(claim["speaker_ref"], {}).get("id") == str(result.speaker_id)))
+                )
+            if valid:
+                continue
+            speaker = next((f"{ref} ({person['name']}, {person.get('role') or 'участник'})"
+                            for ref, person in cast.items() if person["id"] == str(result.speaker_id)), "")
+            expected = f"{speaker}: {result.detail}" if speaker else result.detail
+            if result.status == "unavailable":
+                expected = "Ответ не получен; не добавляй его содержание. " + result.detail
+            correction = f"Верни к исходу вопроса {key}: {result.question} — {expected}"
+            # The full bound detail remains in repair_payload; long disclosed
+            # documents need not fit inside the violation's short correction.
+            if len(correction) > 1000:
+                correction = correction[:960] + "… См. полный исход в ФАКТАХ ХОДА."
+            information_conflicts.append(NarrationViolation(
+                violation_type="canon_conflict", evidence=sentences[claim["sentence"]],
+                correction=correction,
+            ))
     findings = data.get("violations") or []
     refs = authority.citable_refs()
     reported_movement = {item["sentence"] for item in findings if item["violation_type"] == "invalid_movement"}
     movement_claims = data.get("location_change_claims") if not authority.has_location_change_authority() else None
-    return [
+    return information_conflicts + [
         NarrationViolation(violation_type="invalid_movement", evidence=sentences[anchor],
                            correction=_CORRECTION["invalid_movement"])
         for anchor in dict.fromkeys(c for c in movement_claims or [] if isinstance(c, str))
@@ -300,8 +355,20 @@ The typed facts define positions, custody and movement. Report ONLY these bans:
    place are not changes of location. Record claims independently of your violations list.
 
 Present characters may speak, answer, refuse, stay silent, gesture, move within the current place,
-or share opinions, claims and new information. None of that is required. Style, completeness,
-pacing, atmosphere and how a question is answered are not your concern.
+or share opinions, claims and new information. But information_results Q entries settle exactly
+what was learned in this turn. Do NOT let incidental dialogue or a same-name witness overwrite
+one of these outcomes. When inquiry_rendering is required, independently audit EVERY Q entry.
+For each sentence in the candidate that conveys its answer (including indirect narration, a
+demonstration, testimony presented as fact, or a specific answer claimed by someone else), report
+kind=answer and its actual source and speaker_ref (exact physical_cast role/identity, null if
+unattributed/ambiguous). If a candidate explicitly says the answer could not be obtained, report
+kind=unavailable. For either kind mark faithful only if it agrees in substance with the Q detail.
+An unavailable Q never authorizes a specific new answer, even if a speaker would plausibly know
+it; previously established independent canon and unrelated conversation are not answers to Q.
+Use [] only if this Q is not rendered in the candidate; don't include prefix-only claims, but
+use the prefix to resolve pronouns and continuation of dialogue. The same sentence may answer
+multiple Qs; include it for each. None of the Qs must appear in any particular batch.
+Style, completeness, pacing and atmosphere are not your concern.
 For every other violation give only its ban and the S anchor of the sentence committing it.
 Separately, non_story_sentences lists S anchors containing the model's private writing notes,
 references to the generation process, or placeholders delegating the response to another agent.

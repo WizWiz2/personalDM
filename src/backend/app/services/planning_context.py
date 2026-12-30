@@ -68,6 +68,7 @@ def intent_reference_context(messages: list[ChatMessage]) -> str:
         "Location path:",
         "World time:",
         "Physically present characters:",
+        "Present witness roles:",
         "Objects physically here:",
         "Player-owned items:",
         "Registered items:",
@@ -75,7 +76,7 @@ def intent_reference_context(messages: list[ChatMessage]) -> str:
     )
     catalog = intent_item_catalog(messages)
     if catalog is not None:
-        prefixes = ("Location path:", "World time:", "Physically present characters:", "Controlled character:")
+        prefixes = ("Location path:", "World time:", "Physically present characters:", "Present witness roles:", "Controlled character:")
     lines = [line for line in context.splitlines() if line.startswith(prefixes)]
     if catalog:
         lines.append("[ITEM REFERENCES: held by player / here unowned / other registered]")

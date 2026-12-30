@@ -69,7 +69,8 @@ async def test_first_visit_after_world_move_agrees_with_presence_check_and_hides
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("timing", ["before", "after", "not_present", "stale"])
-async def test_witness_answer_belongs_to_departure_without_bringing_the_speaker(file_db, timing):
+@pytest.mark.parametrize("typed", [False, True])
+async def test_witness_answer_belongs_to_departure_without_bringing_the_speaker(file_db, timing, typed):
     from types import SimpleNamespace
     from app.models.turn import ChatMessage
     from app.services.player_intent_interpreter import (
@@ -95,7 +96,8 @@ async def test_witness_answer_belongs_to_departure_without_bringing_the_speaker(
         move = dict(contribution_kind="world_action", action_type="movement", intent=trip,
                     destination_location="Пристань", place=str(pier), movement_method="ordinary")
         draft = PlayerIntentContractDraft(summary=text, addressed_response_requested=True,
-            addressed_character_name="Йонас", inquiries=[dict(source="witness", question="Время?")],
+            addressed_character_name="Йонас", inquiries=[dict(source="witness", question="Время?",
+                **({"witness_actor": npc} if typed else {}))],
             actions=[move, speech] if timing == "after" else [speech, move])
         syntax = SimpleNamespace(action_roles=[], uniform_action_role=None, information_request_only=False)
         PlayerIntentInterpreter(None, SimpleNamespace(analyze=lambda *args: syntax))._apply_ownership(

@@ -326,6 +326,14 @@ class TurnAuthorityService:
                 for r in findings
             ]
 
+        if plan and plan.speech_before_travel:
+            findings = [
+                r.model_copy(update={"before_departure": True})
+                if r.source == "witness" and r.witness_actor is not None
+                and r.speaker_id in departure_cast else r
+                for r in findings
+            ]
+
         planned_disposition = plan.scene_disposition if plan else "stay"
         disposition = (
             "actor_turn"

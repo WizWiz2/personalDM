@@ -146,8 +146,10 @@ class TurnSaga:
             "outside the player scene; keep absent actors offscreen and do not "
             "pretend the player witnessed their arrival. All other unsanctioned "
             "people, item custody changes and physical movements remain forbidden. "
-            + ("Render information_results concretely. Preserve unavailable answers and attribute witness "
-               "claims or document contents to their sources. Render before_departure replies before the trip "
+            + ("Render information_results concretely. Each Q is the only authority for that question: "
+               "do not deliver specific new answers to unavailable Qs, including through other speakers or narration. "
+               "For answered Qs keep the content and exact speaker_id (physical_cast role and identity), "
+               "not another person sharing the name. Attribute witness claims or document contents to their sources. Render before_departure replies before the trip "
                "without bringing the speaker along. " if authority.information_results else "")
             + ("B entries decide relationship claims. Separate the physical transfer from settlement. "
                "Unconfirmed claims are only the speaker's words. " if authority.relationship_claims else "")

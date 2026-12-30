@@ -45,6 +45,10 @@ Set counterparty_id to the present other party when known. A transfer alone, fut
 
 inquiries: one short question per distinct piece of information sought, even alongside actions.
 Use witness for addressed factual questions, state for questions to the narrator (both action_index=null).
+For EACH witness question select witness_actor by the exact present ID and role in Present witness roles,
+not merely the name. Two namesakes may answer different questions. Choose unresolved if ambiguous or
+absent; do not borrow another person's identity. Null only for a new contact or other sources.
+The single dialogue_target is not authority over every inquiry.
 For inspection and document reading give the zero-based index in actions BEFORE speech is removed.
 Registered documents require item_read and subject_item_id. Use [] for greetings, orders and acts
 without an information goal. Do not supply answers.
@@ -472,9 +476,11 @@ def _intent_wire_model(context_messages: list[ChatMessage], references: dict[str
     if refs:
         # A premise of a local act is not a travel destination.
         premise = (_place_choice({**refs, "arrival": "arrival"}) | None, Field(default=None, description=(
-            "Use arrival for an act at the end of the preceding move, including a new room. "
-            "Use a known ID for an independently required place. "
-            "Null for an unspecified position, a place only mentioned, or a distant target.")))
+            "Use arrival ONLY after an earlier movement entry in THIS input with a selected "
+            "destination (known ID, new_in, new, or a numbered return). No earlier movement "
+            "or an unresolved destination means arrival is invalid. Waiting, observing, "
+            "speaking or an earlier turn are not movements. Use a known ID for an independently "
+            "required place. Null for an unspecified position, a place only mentioned, or a distant target.")))
         local = create_model("LocatedLocalAction", __base__=local, required_location_id=premise,
                              observed_location_id=(_place_choice(refs) | None, Field(default=None,
                                  description="Distant place seen from here. Null for local acts.")))
@@ -540,7 +546,15 @@ def _intent_wire_model(context_messages: list[ChatMessage], references: dict[str
     claim_model = create_model("PresentBondClaim", __base__=RelationshipClaim,
                                counterparty_id=(request_addressee, None))
 
+    witness_choice = (Literal[(*sorted(recipients), "unresolved")] | None
+                      if controlled_id and recipients else Literal["unresolved"] | None)
+    inquiry_model = create_model("ReferencedInquiry", __base__=Inquiry,
+        witness_actor=(witness_choice, Field(default=None, description=(
+            "For a witness question: the exact present speaker ID, or unresolved. "
+            "Null only for a new contact or non-witness source."))))
+
     class ReferencedIntentWire(_IntentWire):
+        inquiries: list[inquiry_model] = Field(default_factory=list, max_length=12)
         relationship_claims: list[claim_model] = Field(default_factory=list, max_length=4)
         actions: list[action_model] = Field(max_length=8)
         npc_request_addressee_id: request_addressee = None
@@ -1120,6 +1134,25 @@ class PlayerIntentInterpreter:
                 target = str(self.dialogue_beat.speaker_id)
             if target in speakers:
                 draft.addressed_character_name = people[target]
+            # A per-question actor is frozen independently; one global name cannot
+            # retroactively resolve another explicit but ambiguous question.
+            explicit_witnesses = [q for q in draft.inquiries if q.source == "witness"
+                                  and q.witness_actor is not None]
+            for q in explicit_witnesses:
+                if str(q.witness_actor) not in speakers:
+                    q.witness_actor = "unresolved"
+            if explicit_witnesses:
+                for q in draft.inquiries:
+                    if q.source == "witness" and q.witness_actor is None:
+                        q.witness_actor = "unresolved"
+                witness_targets = {q.witness_actor for q in draft.inquiries if q.source == "witness"}
+                if (not draft.npc_request_addressee_id and len(witness_targets) == 1
+                        and "unresolved" not in witness_targets):
+                    target = str(next(iter(witness_targets)))
+                    draft.addressed_character_name = people[target]
+                elif not draft.npc_request_addressee_id:
+                    target = None
+                    draft.addressed_character_name = None
             self._apply_ownership(draft, player_input, controlled_id)
             self._check_places(draft, references, location_catalog)
             contract = normalize_intent_draft(draft, player_input)
