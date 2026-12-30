@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import ClassVar
+from typing import ClassVar, Literal
 from uuid import UUID
 
 from sqlalchemy import delete, select
@@ -36,6 +36,13 @@ from app.services.scene_transition_executor import (
     release_transition_target,
 )
 from app.services.turn_planner import ActionSequencePlan, ActionStepPlan
+
+
+class DispatchStep(ActionStepPlan):
+    """Internal only. Planners cannot select dispatch as a player inventory verb."""
+    inventory_operation: Literal["dispatch"] = "dispatch"
+    origin_id: UUID
+    keeper_id: UUID | None = None
 
 
 class InventoryExecutionError(RuntimeError):
@@ -107,6 +114,7 @@ class ActionSequenceExecutor:
         plan: ActionSequencePlan,
         *,
         route_discovery_turn_id: UUID | None = None,
+        reserve_inventory: bool = False,
     ) -> ActionSequenceExecution:
         existing = await self.existing_for_turn(campaign_id, trigger_turn_id)
         if existing:
@@ -115,7 +123,7 @@ class ActionSequenceExecutor:
         stale = select(ActionSequence.id).where(ActionSequence.trigger_turn_id == str(trigger_turn_id))
         await self._session.execute(delete(ActionStep).where(ActionStep.sequence_id.in_(stale)))
         await self._session.execute(delete(ActionSequence).where(ActionSequence.trigger_turn_id == str(trigger_turn_id)))
-        if not plan.steps:
+        if not plan.steps and not reserve_inventory:
             raise ValueError("Action sequence has no steps")
 
         # A replay baseline must predate *all* structured physical mutations.
@@ -382,7 +390,8 @@ class ActionSequenceExecutor:
                     UUID(sequence.campaign_id), scene_id, UUID(sequence.trigger_turn_id), step, db_step)
                 db_step.status = "completed"
                 sequence.completed_steps += 1
-                await merge_units(self._session, await self._session.get(Item, str(step.item_id)))
+                if not isinstance(step, DispatchStep):
+                    await merge_units(self._session, await self._session.get(Item, str(step.item_id)))
             except InventoryExecutionError as exc:
                 db_step.status = "blocked"
                 db_step.observable_outcome = None
@@ -432,7 +441,17 @@ class ActionSequenceExecutor:
                     or not actor or not location_id or actor.current_location_id != str(location_id)):
                 raise InventoryExecutionError("Inventory actor must be physically present in the campaign")
         operation = step.inventory_operation
-        if operation in {"take", "store"}:
+        if isinstance(step, DispatchStep):
+            if step.keeper_id:
+                keeper = await self._session.get(Character, str(step.keeper_id))
+                if (not keeper or str(step.keeper_id) == campaign.player_character_id
+                        or keeper.current_location_id != str(step.origin_id)
+                        or item.current_owner_id != str(step.keeper_id)):
+                    raise InventoryExecutionError("Scheduled keeper no longer has custody at origin")
+            elif item.current_owner_id or item.current_location_id != str(step.origin_id):
+                raise InventoryExecutionError("Scheduled item is no longer at origin")
+            result_location = result_owner = None
+        elif operation in {"take", "store"}:
             if item.current_owner_id == actor_id and operation == "take":
                 raise InventoryExecutionError("Player character already holds this item")
             if item.current_owner_id is not None and item.current_owner_id != actor_id:

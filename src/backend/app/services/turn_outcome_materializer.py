@@ -108,13 +108,61 @@ class TurnOutcomeMaterializer:
                 continue
             thread.meeting = MeetingCommitment(
                 actor_id=meeting.actor_id, location_id=addresses[0], after_deadline_id=meeting.after_deadline_id)
+        for move in authority.deadline_moves():
+            if move.dispatches and not await self._dispatch(authority, move):
+                # A changed physical precondition invalidates the proposed consequence.
+                if authority.world_move is move:
+                    authority.world_move = None
+                else:
+                    authority.additional_deadlines.remove(move)
+                authority.observable_consequences = []
+                authority.character_beats = []
+                for step in (authority.action_sequence or {}).get("steps", []):
+                    if step.get("source_action_index") in (move.trigger_actions or []):
+                        step["observable_outcome"] = None
+                authority.observable_consequences.append("Передача по расписанию не состоялась.")
+        if not authority.world_move and authority.additional_deadlines:
+            authority.world_move = authority.additional_deadlines.pop(0)
         # All physical effects (including deferred transfers) now share one final snapshot.
         states = await load_item_states(self._session, authority.campaign_id)
+        # Recompute the visible list from the same post-execution projection.
+        here = authority.place_frame.get("location_id")
+        if here:
+            authority.object_names = [
+                state.name for state in states if str(state.location_id) == str(here)
+                or (state.owner_id and state.owner_id == authority.player_character_id)
+            ]
         authority.item_states = states
         authority.item_states_loaded = True
         authority.bind_information()
         authority.unavailable_item_names = []  # legacy snapshots only
         return delta
+
+    async def _dispatch(self, authority, move) -> bool:
+        from app.services.action_sequence_executor import (
+            ActionSequenceExecutor, DispatchStep, InventoryExecutionError,
+        )
+        from app.services.initial_world_state import InitialWorldStateService
+
+        sequence_id = (authority.action_sequence or {}).get("sequence_id")
+        if not sequence_id:
+            return False
+        await InitialWorldStateService(self._session).ensure_snapshot(
+            authority.campaign_id, exclude_turn_id=authority.trigger_turn_id)
+        executor = ActionSequenceExecutor(self._session)
+        try:
+            async with self._session.begin_nested():
+                execution = await executor.append_inventory_steps(UUID(str(sequence_id)), [
+                    DispatchStep(action_type="inventory", resolution="auto_success",
+                                 intent="Передача предмета по расписанию", observable_outcome=move.outcome,
+                                 **item.model_dump()) for item in move.dispatches
+                ])
+                if any(s.status != "completed" for s in execution.steps[-len(move.dispatches):]):
+                    raise InventoryExecutionError("Incomplete scheduled transfer")
+        except InventoryExecutionError:
+            return False
+        authority.action_sequence = execution.model_dump(mode="json")
+        return True
 
     async def _apply(
         self, authority: TurnAuthority, *, source_turn_id: UUID,

@@ -92,6 +92,13 @@ class PhaseWindow(BaseModel):
     deadline_ids: list[UUID] = Field(min_length=1, max_length=4)
 
 
+class ScheduledDispatch(BaseModel):
+    """An opening item leaves mapped custody. No invented recipient or location."""
+    item_id: UUID
+    origin_id: UUID
+    keeper_id: UUID | None = None
+
+
 class PlannedWorldMove(BaseModel):
     """A sourced, nonphysical independent development of an existing story thread.
 
@@ -110,6 +117,7 @@ class PlannedWorldMove(BaseModel):
     destination_location_id: UUID | None = None  # NPC movement: exactly one known graph hop
     thread_id: UUID | None = None  # durable TE2 ID, never the request-local selector
     deadline_id: UUID | None = None
+    dispatches: list[ScheduledDispatch] = Field(default_factory=list, max_length=6)
     due_event: ScheduledWorldEvent | None = None
     # Only a milestone confirmed by current action results depends on executor receipts.
     trigger_actions: list[int] | None = Field(default=None, min_length=1, max_length=8)

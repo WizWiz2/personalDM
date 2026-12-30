@@ -141,6 +141,7 @@ class TurnAuthorityService:
                     if d["deadline_id"] == str(candidate.deadline_id)
                     and candidate.kind == "deadline" and not candidate.actor_id
                     and candidate.source == d["source"] and candidate.outcome == d["outcome"]
+                    and candidate.dispatches == PlannedWorldMove(**d).dispatches
                     and candidate.due_phase == d["due_phase"]
                     and (candidate.due_event.model_dump() if candidate.due_event else None) == d.get("due_event")
                 ]

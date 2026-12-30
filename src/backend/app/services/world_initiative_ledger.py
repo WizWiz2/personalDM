@@ -138,6 +138,8 @@ class WorldInitiativeLedger:
                         source_turn_id=assistant_turn_id, world_time=authority.scene_time,
                         description=item.due_event.outcome,
                         payload={"deadline_id": str(item.deadline_id), "trigger": item.due_event.model_dump(),
+                                 **({"dispatched_item_ids": [str(d.item_id) for d in item.dispatches]}
+                                    if item.dispatches else {}),
                                  **({"trigger_actions": item.trigger_actions} if item.trigger_actions else {})},
                     ),
                 )

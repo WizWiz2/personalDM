@@ -95,6 +95,16 @@ class WorldMomentumService:
                                                        Event.event_type == "world_initiative:deadline")
         )).all())
         legacy = [text for key, text in fired.items() if key not in keys]
+        dispatches = defaultdict(list)
+        for entity_id, fields in (await self._session.execute(
+            select(Entity.id, Entity.custom_fields).where(
+                Entity.campaign_id == str(campaign_id), Entity.entity_type == "item",
+                func.json_extract(Entity.custom_fields, "$.dispatch_deadline").in_(keys),
+            ).order_by(Entity.id)
+        )).all():
+            data = json.loads(fields)
+            dispatches[data["dispatch_deadline"]].append(dict(
+                item_id=entity_id, origin_id=data["dispatch_origin"], keeper_id=data.get("dispatch_keeper")))
         result = []
         for key, raw in zip(keys, schedule):
             try:
@@ -110,6 +120,7 @@ class WorldMomentumService:
                 outcome = f"{deadline.due_event.outcome} {outcome}"
             result.append({"kind": "deadline", "deadline_id": key, "source": deadline.source,
                            "outcome": outcome, "due_phase": deadline.due_phase,
+                           **({"dispatches": dispatches[key]} if dispatches[key] else {}),
                            **({"due_event": deadline.due_event.model_dump()} if deadline.due_event else {})})
         return result
 

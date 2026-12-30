@@ -730,6 +730,7 @@ def install() -> None:
             trigger_turn_id,
             sequence_plan,
             route_discovery_turn_id=route_discovery_turn_id,
+            reserve_inventory=bool(raw.get("_deferred_inventory")),
         )
         if not execution.final_scene_id:
             raise ValueError("Compiled action sequence has no final scene")

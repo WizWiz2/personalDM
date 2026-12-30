@@ -66,6 +66,7 @@ class SessionZeroStarterItem(BaseModel):
     canonical_name: str = Field(min_length=2, max_length=120)
     description: str | None = Field(default=None, max_length=800)
     initial_placement: str | None = Field(default=None, max_length=300)
+    dispatch_at: int | None = Field(default=None, ge=0, le=3)
     held_by_player: bool = False
     held_by_npc: str | None = Field(
         default=None, min_length=1, max_length=160,

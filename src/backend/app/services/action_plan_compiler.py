@@ -930,6 +930,12 @@ class ActionPlanCompiler:
             speech_before_travel=contract.speech_before_travel,
             narration_guidance=decision.narration_guidance,
         )
+        # Reserve the saga's ordinary compensation path for a world-only delivery.
+        if not steps and decision.world_move and decision.world_move.dispatches:
+            plan.scene_transition = SceneTransitionPlan(
+                required=True, transition_type="focus_transition",
+                sequence_payload={**sequence.model_dump(), "_deferred_inventory": True},
+            )
         if plan.scene_transition.sequence_payload is not None:
             payload = dict(plan.scene_transition.sequence_payload)
             payload["_authority_source"] = "player_intent_compiler"

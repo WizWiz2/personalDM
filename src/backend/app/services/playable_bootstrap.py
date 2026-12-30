@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from uuid import UUID
+from uuid import UUID, uuid5
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -245,6 +245,10 @@ class PlayableBootstrapService:
                 description=spec.description,
                 custom_fields={
                     "source": "session_zero_structured_items",
+                    **({"dispatch_deadline": str(uuid5(campaign_id, f"session-zero:deadline:{spec.dispatch_at}")),
+                        "dispatch_origin": str(location_id),
+                        "dispatch_keeper": str(owner_id) if owner_id else None}
+                       if spec.dispatch_at is not None and not spec.held_by_player else {}),
                     "initial_placement": spec.initial_placement,
                 },
             ),
