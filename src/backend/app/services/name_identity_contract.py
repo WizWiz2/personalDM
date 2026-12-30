@@ -536,6 +536,9 @@ def repair_persisted_character_identity(
         part for part in (desc or "", role_text, previous) if part
     )
     temporary = bool(fields.get("temporary_name"))
+    # Explicit structured names from distinct cast slots are not inferred aliases.
+    if previous and fields.get("agreed_personal_name") == previous and not temporary:
+        occupied_canonical_keys = set(occupied_canonical_keys or ()) - {identity_key(previous)}
 
     # Legacy machine token in the identity slot → rewrite to human failsoft + status.
     if is_needs_name_token(previous):

@@ -121,7 +121,9 @@ class TurnSaga:
             + json.dumps(authority.narrator_payload(), ensure_ascii=False)
             + "\n\nWhat is not forbidden is allowed. Only four bans:\n"
             "1. Do not put a person physically into the scene unless they are in present_characters, "
-            "allowed_new_npcs or allowed_existing_npc_arrivals. Mentioning anyone else is fine.\n"
+            "allowed_new_npcs or allowed_existing_npc_arrivals. Where physical_cast is supplied its entries, "
+            "not prose in a place profile, decide who is here. Each entry is one individual with that "
+            "identity and role; a shared name does not permit another person. Mentioning anyone else is fine.\n"
             "2. Do not contradict canon (F facts, N notes, E facts this turn establishes), scene_time, place_frame (typed containment, "
             "profiles and reachable places of this scene), approved new_objects, "
             "or executed_steps. A received item remains in the hero's inventory even "

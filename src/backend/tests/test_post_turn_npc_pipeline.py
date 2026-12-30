@@ -1,3 +1,4 @@
+import json
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -41,6 +42,9 @@ def authority_plan() -> CoordinatedTurnPlan:
 async def role_json(self, provider, selection, messages, **kwargs):
     response_model_name = getattr(kwargs.get("response_model"), "__name__", "")
     if selection.role in {ModelRole.NARRATION_VALIDATOR, ModelRole.EVALUATOR}:
+        if response_model_name == "NarrationFindings":
+            frame = json.loads(messages[1].content.split("[TURN FACTS]\n", 1)[1].split("\n\n", 1)[0])
+            return {"physical_people": [{"sentence": "S0", "cast_ref": k} for k in frame["physical_cast"]]}
         return {
             "verdict": "pass",
             "summary": "Narration respects scene state and player agency.",

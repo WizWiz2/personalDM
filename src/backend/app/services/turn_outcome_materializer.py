@@ -26,7 +26,7 @@ from app.db.tables import (
 from app.models.character import CharacterCreate
 from app.models.entity import EntityCreate, EntityType
 from app.models.location import LocationCreate
-from app.models.turn_authority import MeetingCommitment, NewPlaceMeeting, RouteMeeting, TurnAuthority
+from app.models.turn_authority import CastPerson, MeetingCommitment, NewPlaceMeeting, RouteMeeting, TurnAuthority
 from app.services.action_item_creation import check_unit_sources, return_units, take_units
 from app.services.entity_identity import identity_key
 from app.services.item_state_authority import load_item_states
@@ -447,6 +447,8 @@ class TurnOutcomeMaterializer:
             character.id,
             allow_movement=True,
         )
+        if authority.physical_cast is not None:
+            authority.physical_cast.append(CastPerson.from_entity(character))
         if character.canonical_name not in authority.present_character_names:
             authority.present_character_names.append(character.canonical_name)
         return character
@@ -520,6 +522,9 @@ class TurnOutcomeMaterializer:
         )
         fields.pop(NEEDS_NAME_FIELD, None)  # A personal name answers it (A10 T14: label stayed the role).
         row.custom_fields = json.dumps(fields, ensure_ascii=False)
+        for member in authority.physical_cast or []:
+            if str(member.id) == str(row.id):
+                member.name, member.aliases = response.revealed_name, aliases
         authority.present_character_names = [
             response.revealed_name if identity_key(name) == identity_key(old_name) else name
             for name in authority.present_character_names

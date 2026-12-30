@@ -100,7 +100,6 @@ class PlayableBootstrapService:
                     raise ValueError("Starting NPC must be active in this campaign")
                 await self._scenes.add_participant(scene_id, npc_id, allow_movement=False)
         elif contract_confirmed:
-            claimed_starter_ids: set[UUID] = {player_character_id}
             for slot, spec in enumerate(starter_npcs):
                 if not spec.present_at_start:
                     continue
@@ -111,9 +110,8 @@ class PlayableBootstrapService:
                     spec,
                     situation,
                     tone,
-                    claimed_starter_ids,
+                    uuid5(campaign_id, f"session-zero:npc:{slot}"),
                 )
-                claimed_starter_ids.add(character.id)
                 keeper_ids[slot] = character.id
                 if created and created_npc_id is None:
                     created_npc_id = character.id
@@ -135,6 +133,7 @@ class PlayableBootstrapService:
                 campaign_id, origin, player_character_id, spec,
                 item_id=uuid5(campaign_id, f"session-zero:item:{slot}"),
                 keeper_id=keeper_ids[spec.keeper_at] if spec.keeper_at is not None else None,
+                responsible_id=keeper_ids[spec.responsible_at] if spec.responsible_at is not None else None,
             )
             if new_id is not None and created_object_id is None:
                 created_object_id = new_id
@@ -223,10 +222,13 @@ class PlayableBootstrapService:
         *,
         item_id: UUID | None = None,
         keeper_id: UUID | None = None,
+        responsible_id: UUID | None = None,
     ) -> UUID | None:
         # Retries must neither steal nor respawn an item. Display names are not IDs.
         if item_id is not None and await self._entities.get_by_id(item_id) is not None:
             return None
+        if (spec.responsible_at is None) != (responsible_id is None):
+            raise ValueError("Accountability must bind the confirmed NPC slot to its character ID")
         owner_id = player_character_id if spec.held_by_player else None
         if spec.keeper_at is not None:
             if keeper_id is None or keeper_id == player_character_id:
@@ -261,6 +263,7 @@ class PlayableBootstrapService:
                         "dispatch_origin": str(location_id),
                         "dispatch_keeper": str(owner_id) if owner_id else None}
                        if spec.dispatch_at is not None and not spec.held_by_player else {}),
+                    **({"responsible_character_id": str(responsible_id)} if responsible_id else {}),
                     "initial_placement": spec.initial_placement,
                 },
             ),
@@ -288,59 +291,13 @@ class PlayableBootstrapService:
         spec: SessionZeroStarterNPC,
         situation: str,
         tone: str | None,
-        claimed_starter_ids: set[UUID] | None = None,
+        entity_id: UUID,
     ):
-        preferred = self._starter_name(spec)
-        claimed = claimed_starter_ids or set()
-        explicit_name = bool(self._clean(spec.name))
-        state = await self._state.require_valid(campaign_id, scene_id)
-        if explicit_name:
-            for participant_id in state.participant_ids:
-                if participant_id in claimed:
-                    continue
-                participant = await self._entities.get_character(participant_id)
-                if participant and participant.canonical_name.casefold() == preferred.casefold():
-                    return participant, False
-        else:
-            # A shared role is not an identity. Two starter records stay two people.
-            # Reuse only the same structured record on a later bootstrap, never the role label.
-            role = self._clean(spec.role)
-            description = self._clean(spec.description)
-            for participant_id in state.participant_ids:
-                if participant_id in claimed:
-                    continue
-                participant = await self._entities.get_character(participant_id)
-                if participant is None:
-                    continue
-                fields = participant.custom_fields or {}
-                if fields.get('source') != self.STRUCTURED_SOURCE:
-                    continue
-                if self._clean(fields.get('role')) != role:
-                    continue
-                if self._clean(participant.description) != description:
-                    continue
-                return participant, False
-
-        # A personal name can reuse the character already at this location. A role label cannot:
-        # two starter records with the same role are two people.
-        if explicit_name:
-            for entity in await self._entities.list_by_campaign(campaign_id):
-                if entity.id in claimed:
-                    continue
-                if entity.entity_type != EntityType.CHARACTER.value:
-                    continue
-                if entity.canonical_name.casefold() != preferred.casefold():
-                    continue
-                character = await self._entities.get_character(entity.id)
-                if character and character.current_location_id == location_id:
-                    await self._scenes.add_participant(
-                        scene_id,
-                        character.id,
-                        allow_movement=False,
-                    )
-                    return character, False
-
-        name = await self._unique_name(campaign_id, EntityType.CHARACTER.value, preferred)
+        # Two agreed people may share a name and role. A slot, not a label, identifies them.
+        existing = await self._entities.get_character(entity_id)
+        if existing is not None:
+            return existing, False
+        name = self._starter_name(spec)
         role = self._clean(spec.role)
         reason = self._clean(spec.reason) or situation
         character = await self._entities.create_character(
@@ -365,11 +322,13 @@ class PlayableBootstrapService:
                     "source": self.STRUCTURED_SOURCE,
                     "temporary_name": not bool(self._clean(spec.name)),
                     "bootstrap_role": role,
+                    **({"agreed_personal_name": name} if spec.name_kind == "personal" and spec.name else {}),
                     "role": role,
                     "starter_presence_reason": reason,
                     "tone": tone,
                 },
             ),
+            stable_entity_id=entity_id,
         )
         await self._scenes.add_participant(scene_id, character.id, allow_movement=False)
         return character, True

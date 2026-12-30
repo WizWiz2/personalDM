@@ -6,9 +6,11 @@ from uuid import uuid4
 from sqlalchemy import select
 
 from app.config import settings
+from app.db.repositories.entity_repo import EntityRepository
 from app.db.tables import Turn
 from app.models.turn import ChatMessage, TurnCreate
-from app.models.turn_authority import TurnAuthority
+from app.models.turn_authority import CastPerson, TurnAuthority
+from app.services.scene_state_service import SceneStateService
 from app.providers.llm_provider import LLMProviderError
 from app.services.narration_validator import NarrationValidationError
 from app.services.role_model_router import ModelRole
@@ -23,19 +25,9 @@ def _terminal_session_zero_message() -> str:
     return "Всё готово. Нулевая сессия завершена — начинаем приключение."
 
 
-def _opening_payload(state) -> dict:
+def _opening_payload(state, authority) -> dict:
     world = state.draft.world
     character = state.draft.character
-    starter_npcs = [
-        {
-            "name": npc.name,
-            "role": npc.role,
-            "description": npc.description,
-            "reason": npc.reason,
-        }
-        for npc in world.starter_npcs
-        if npc.present_at_start
-    ]
     return {
         "setting": world.setting_name or world.world_summary or world.genre,
         "genre": world.genre,
@@ -51,46 +43,28 @@ def _opening_payload(state) -> dict:
             "appearance": character.appearance,
             "first_goal": character.first_goal,
         },
-        "physically_present_npcs": starter_npcs,
+        "physical_cast": authority.cast_catalog(),
     }
 
 
-def _fallback_opening(state) -> str:
-    world = state.draft.world
-    location = world.starting_location_name or "Стартовая локация"
-    setting = world.world_summary or world.setting_name or world.genre or "Мир кампании"
-    situation = world.starting_situation or "Здесь уже назревает событие, которое требует внимания."
-    present = [
-        npc.name or npc.role
-        for npc in world.starter_npcs
-        if npc.present_at_start and (npc.name or npc.role)
-    ]
-    paragraphs = [
-        f"{location}. {setting}",
-        situation,
-    ]
-    if present:
-        paragraphs.append("Поблизости находятся: " + ", ".join(present) + ".")
-    else:
-        paragraphs.append("В непосредственной близости не видно других людей или существ.")
-    paragraphs.append(
-        "Обстановка уже сложилась; следующий заметный сдвиг зависит от того, что произойдёт здесь."
-    )
-    return "\n\n".join(paragraphs)
+def _fallback_opening(authority) -> str:
+    # Free-text premise and scene profiles are not authorization to introduce additional people.
+    location = (authority.target_location_path or ["Стартовая локация"])[-1]
+    companions = [f"{p.name} ({p.role})" if p.role and p.role != p.name else p.name
+                  for p in authority.physical_cast or [] if p.id != authority.player_character_id]
+    return f"{location}.\n\n" + ("Рядом: " + "; ".join(companions) + "." if companions
+                                 else "Рядом нет других участников сцены.")
 
 
-def _opening_authority(campaign_id, state, completion) -> TurnAuthority:
+async def _opening_authority(session, campaign_id, state, completion) -> TurnAuthority:
     world = state.draft.world
     character = state.draft.character
     hero_name = completion.setup.player_character_name or character.name
     location = completion.setup.starting_location_name or world.starting_location_name
-    present = [hero_name] if hero_name else []
-    for npc in world.starter_npcs:
-        if not npc.present_at_start:
-            continue
-        name = npc.name or npc.role
-        if name and name not in present:
-            present.append(name)
+    scene = await SceneStateService(session).get(campaign_id, completion.scene.id, physical_only=True)
+    ids = set(scene.participant_ids)
+    entities = await EntityRepository(session).list_by_campaign(campaign_id, entity_type="character")
+    cast = [CastPerson.from_entity(e) for e in entities if e.id in ids]
     situation = world.starting_situation
     return TurnAuthority(
         campaign_id=campaign_id,
@@ -106,7 +80,8 @@ def _opening_authority(campaign_id, state, completion) -> TurnAuthority:
         transition_type="none",
         source_location_path=[location] if location else [],
         target_location_path=[location] if location else [],
-        present_character_names=present,
+        physical_cast=cast,
+        present_character_names=[p.name for p in cast],
         resolution="opening_scene",
         observable_consequences=[situation] if situation else [],
         narration_guidance=[
@@ -153,11 +128,17 @@ async def _stream_opening(self, messages, selection, *, temperature: float) -> t
 
 
 async def _generate_opening(self, campaign_id, state, completion) -> tuple[str, str | None, dict]:
+    authority = await _opening_authority(self._session, campaign_id, state, completion)
+    text, model, telemetry = await _render_opening(self, campaign_id, state, authority)
+    return text, model, {**telemetry, "opening_physical_cast": authority.cast_catalog()}
+
+
+async def _render_opening(self, campaign_id, state, authority) -> tuple[str, str | None, dict]:
     selection = await self._router.resolve(campaign_id, ModelRole.NARRATOR)
     if selection is None:
-        return _fallback_opening(state), None, {"opening_fallback": "no_provider"}
+        return _fallback_opening(authority), None, {"opening_fallback": "no_provider"}
 
-    payload = json.dumps(_opening_payload(state), ensure_ascii=False, separators=(",", ":"))
+    payload = json.dumps(_opening_payload(state, authority), ensure_ascii=False, separators=(",", ":"))
     messages = [
         ChatMessage(
             role="system",
@@ -172,7 +153,7 @@ async def _generate_opening(self, campaign_id, state, completion) -> tuple[str, 
                 "- Герой УЖЕ находится в starting_location и пока ничего не делает. Никаких его "
                 "мыслей, эмоций, решений, намерений, телесных реакций, инстинктивных жестов или "
                 "директив вроде «вы понимаете», «вы чувствуете», «вы должны».\n"
-                "- Физически присутствовать могут только перечисленные physically_present_npcs.\n"
+                "- Физически присутствовать могут только участники physical_cast, каждый строго в своей роли. Описание места не добавляет людей.\n"
                 "- Можно добавлять нейтральную сенсорную фактуру окружения (свет, материал, запах, "
                 "погоду, обычный фон), но нельзя вводить новую фигуру, существо, угрозу, маршрут, "
                 "улику или причинно значимый предмет как состоявшийся факт.\n"
@@ -201,27 +182,26 @@ async def _generate_opening(self, campaign_id, state, completion) -> tuple[str, 
             temperature=0.65,
         )
     except LLMProviderError as exc:
-        return _fallback_opening(state), None, {
+        return _fallback_opening(authority), None, {
             "opening_fallback": "provider_error",
             "opening_error": str(exc)[:1200],
         }
 
     if len(text) < 400:
-        return _fallback_opening(state), selection.config.model_name, {
+        return _fallback_opening(authority), selection.config.model_name, {
             **narrator_telemetry,
             "opening_fallback": "too_short",
             "opening_draft_characters": len(text),
             "opening_raw_draft": text,
         }
 
-    authority = _opening_authority(campaign_id, state, completion)
     validation_selection = await self._router.resolve(
         campaign_id,
         ModelRole.NARRATION_VALIDATOR,
         selection.config,
     )
     if validation_selection is None:
-        return _fallback_opening(state), selection.config.model_name, {
+        return _fallback_opening(authority), selection.config.model_name, {
             **narrator_telemetry,
             "opening_fallback": "validator_unavailable",
             "opening_raw_draft": text,
@@ -288,7 +268,7 @@ async def _generate_opening(self, campaign_id, state, completion) -> tuple[str, 
                 },
             }
 
-        return _fallback_opening(state), selection.config.model_name, {
+        return _fallback_opening(authority), selection.config.model_name, {
             **narrator_telemetry,
             "opening_fallback": "validation_exhausted",
             "opening_raw_draft": text,
@@ -298,7 +278,7 @@ async def _generate_opening(self, campaign_id, state, completion) -> tuple[str, 
             },
         }
     except (NarrationValidationError, LLMProviderError) as exc:
-        return _fallback_opening(state), selection.config.model_name, {
+        return _fallback_opening(authority), selection.config.model_name, {
             **narrator_telemetry,
             "opening_fallback": "validation_error",
             "opening_error": str(exc)[:1200],

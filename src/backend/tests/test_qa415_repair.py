@@ -22,6 +22,9 @@ pytestmark = pytest.mark.interagent_contract_enforced
 def _judge(auth, candidate, **claims):
     wire = findings_model(auth, candidate)
     LLMProvider._strict_schema(LLMProvider._compact_schema(wire.model_json_schema()))
+    if auth.physical_cast is not None:
+        hero_ref = next(ref for ref, person in auth.cast_catalog().items() if person["id"] == str(auth.player_character_id))
+        claims["physical_people"] = [{"sentence": "S0", "cast_ref": hero_ref}]
     data = wire.model_validate(claims).model_dump()
     return TurnAuthorityValidator._interpret(auth, candidate, data)
 

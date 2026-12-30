@@ -9,7 +9,7 @@ from app.services.session_zero_interview import SessionZeroInterviewService
 from app.services.starter_identity import (
     apply_established_starter_names,
     present_character_names,
-    reconcile_starter_npcs,
+    merge_starter_roster,
     sanitize_existing_present_npc_introductions,
 )
 from app.services.turn_authority_planner import CoordinatedTurnPlan
@@ -43,7 +43,9 @@ def test_alternating_role_and_name_starter_specs_collapse_to_one_identity():
         _starter(description="Посетительница физически присутствует в первой сцене."),
     ]
 
-    reconciled = reconcile_starter_npcs(specs)
+    reconciled = []
+    for item in specs:
+        reconciled = merge_starter_roster(reconciled, [item], explicit_correction=False)
 
     assert len(reconciled) == 1
     assert reconciled[0].name == "Анна"
@@ -110,16 +112,15 @@ def test_session_zero_patch_accumulation_keeps_one_starter_identity():
     assert "Посетительница; Анна" not in SessionZeroInterviewService.summary(draft)
 
 
-def test_role_name_and_specific_name_collapse_to_one_innkeeper():
-    reconciled = reconcile_starter_npcs(
+def test_shared_prefix_is_not_evidence_that_two_slots_are_one_innkeeper():
+    reconciled = merge_starter_roster([],
         [
             _starter(role="трактирщик", name="Хозяин"),
             _starter(role="трактирщик", name="Хозяин трактира"),
-        ]
+        ], explicit_correction=False,
     )
 
-    assert len(reconciled) == 1
-    assert reconciled[0].name == "Хозяин трактира"
+    assert [p.name for p in reconciled] == ["Хозяин", "Хозяин трактира"]
 
 
 def test_present_innkeeper_is_not_reintroduced_under_role_name():
@@ -131,11 +132,11 @@ def test_present_innkeeper_is_not_reintroduced_under_role_name():
 
 
 def test_two_different_named_starters_with_same_role_never_merge():
-    reconciled = reconcile_starter_npcs(
+    reconciled = merge_starter_roster([],
         [
             _starter(name="Анна"),
             _starter(name="Мария"),
-        ]
+        ], explicit_correction=False,
     )
 
     assert len(reconciled) == 2
@@ -143,12 +144,12 @@ def test_two_different_named_starters_with_same_role_never_merge():
 
 
 def test_ambiguous_generic_entry_stays_separate_when_role_has_two_named_people():
-    reconciled = reconcile_starter_npcs(
+    reconciled = merge_starter_roster([],
         [
             _starter(name="Анна"),
             _starter(name="Мария"),
             _starter(description="Одна из посетительниц ждёт у двери."),
-        ]
+        ], explicit_correction=False,
     )
 
     assert len(reconciled) == 3

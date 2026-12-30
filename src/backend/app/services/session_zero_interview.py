@@ -12,6 +12,8 @@ import json
 import logging
 from uuid import UUID
 
+from pydantic import ValidationError
+
 from app.models.session_zero_interview import (
     SessionZeroInterviewDecision,
     SessionZeroInterviewDraft,
@@ -22,7 +24,10 @@ from app.models.session_zero_interview import (
 from app.models.turn import ChatMessage
 from app.providers.llm_provider import LLMProviderError
 from app.services.role_model_router import ModelRole, RoleModelRouter
-from app.services.starter_item_custody import freeze_opening_world, reconcile_starter_item_custody
+from app.services.starter_identity import StarterRosterConflict
+from app.services.starter_item_custody import (
+    OpeningAgreementConflict, freeze_opening_world, reconcile_starter_item_custody,
+)
 from app.services.session_zero_agent import (
     SessionZeroAgent as _BaseSessionZeroAgent,
 )
@@ -338,12 +343,18 @@ class SessionZeroInterviewService(_BaseSessionZeroInterviewService):
         explicit_correction = model_decision.explicit_correction
         unresolved_feedback: dict | None = None
 
+        clarification = None
+        clarification_topic = None
         for attempt in range(self.MAX_QUALITY_REPAIRS + 1):
-            merged, requested_now = self._execute_tool_calls(
-                merged,
-                model_decision.tool_calls,
-                explicit_correction=explicit_correction,
-            )
+            try:
+                merged, requested_now = self._execute_tool_calls(
+                    merged, model_decision.tool_calls, explicit_correction=explicit_correction,
+                )
+            except (StarterRosterConflict, OpeningAgreementConflict) as exc:
+                clarification = str(exc)
+                clarification_topic = ("world.starter_npcs" if isinstance(exc, StarterRosterConflict)
+                                       else "world.starter_item_custody")
+                break
             finalize_requested = requested_now
 
             feedback = self._quality_feedback(
@@ -390,7 +401,7 @@ class SessionZeroInterviewService(_BaseSessionZeroInterviewService):
             finalize_requested
             or model_decision.conversation_disposition == "start_game"
         )
-        if start_signal:
+        if start_signal and not clarification:
             if self.missing_fields(merged):
                 merged = await self._materialize_start(
                     selection,
@@ -405,19 +416,29 @@ class SessionZeroInterviewService(_BaseSessionZeroInterviewService):
                 unresolved_feedback = None
 
         missing = self.missing_fields(merged)
+        if clarification_topic:
+            missing = [clarification_topic]
         ready = finalize_requested and not missing
         if ready:
-            merged = await reconcile_starter_item_custody(
-                self._router, self._provider, selection, merged, state.messages,
-            )
-            merged = merged.model_copy(update={"world": freeze_opening_world(merged.world)})
-        assistant_message = self._safe_assistant_message(
+            try:
+                reviewed = await reconcile_starter_item_custody(
+                    self._router, self._provider, selection, merged, state.messages,
+                )
+                merged = reviewed.model_copy(update={"world": freeze_opening_world(reviewed.world)})
+            except (OpeningAgreementConflict, ValidationError) as exc:
+                # Release the normal composer, without publishing any invalid world state.
+                clarification = (str(exc) if isinstance(exc, OpeningAgreementConflict) else
+                    "Не удалось сопоставить стартовые предметы, людей и места. Уточни, где "
+                    "находится каждый предмет, у кого он физически и кто отвечает за него.")
+                ready = False
+                missing = ["world.starter_item_custody"]
+        assistant_message = clarification or self._safe_assistant_message(
             model_decision.assistant_message,
             ready=ready,
             quality_failed=unresolved_feedback is not None,
         )
         question_topics = self._effective_question_topics(model_decision)
-        if unresolved_feedback is not None or ready:
+        if unresolved_feedback is not None or ready or clarification:
             question_topics = []
 
         decision = SessionZeroInterviewDecision(

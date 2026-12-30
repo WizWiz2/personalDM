@@ -31,9 +31,9 @@ from app.services.session_zero_reply_quality import assistant_message_incomplete
 from app.services.session_zero_service import SessionZeroService
 from app.services.starter_identity import (
     apply_established_starter_names,
-    reconcile_starter_npcs,
+    merge_starter_roster,
 )
-from app.services.starter_item_custody import freeze_opening_world, reconcile_starter_item_custody
+from app.services.starter_item_custody import correct_starter_items, freeze_opening_world, reconcile_starter_item_custody
 
 
 class SessionZeroInterviewIncompleteError(ValueError):
@@ -115,12 +115,14 @@ class SessionZeroAgent:
 
 СТАРТОВОЕ ПРИСУТСТВИЕ NPC
 - Когда стартовая ситуация становится понятной, ОБЯЗАТЕЛЬНО запиши в
-  world.starter_npcs полный список NPC, которые физически присутствуют в первой сцене,
+  world.starter_npcs полный список NPC, которые физически присутствуют в первой сцене.
+  Сохраняй прежние индексы: новый человек в новом слоте, отсутствующий остаётся в своём слоте
+  с present_at_start=false. Два тёзки — две записи, даже если роли тоже совпадают.
   current_goal укажи только если из согласованной начальной ситуации понятно,
   чего этот NPC хочет добиться в ближайшее время; роль/профессию не выдавай за цель.
   name_kind=personal только для установленного личного имени; для неизвестного посетителя,
   условного обозначения или роли — name_kind=provisional и name=null. Не заполняй имя заглушкой.
-  и одновременно поставь world.starter_presence_confirmed=true.
+  Одновременно поставь world.starter_presence_confirmed=true.
 - world.starting_exit_allowed=true только если согласованная стартовая ситуация допускает
   обычный доступный путь наружу. Для запертого, изолированного или неизвестного пространства
   ставь false. Это решение о топологии, не о названии места.
@@ -146,9 +148,14 @@ class SessionZeroAgent:
   точно отправляет предмет из мира игры, укажи индекс предмета из starter_items в dispatch_items
   этого дедлайна. Простое упоминание или зависящая от героя возможность — не выдача.
 - held_by_player=true, если предмет при герое на старте: на теле, в сумке, в руке.
-- keeper_at — индекс физически присутствующего NPC из starter_npcs, если он держит предмет или распоряжается им
+- keeper_at — индекс физически присутствующего NPC из starter_npcs, если он держит предмет или непосредственно контролирует его рядом с собой
   (включая почту у хозяйки на конторке). Не заменяй владельца текстом initial_placement.
-  Для предмета без владельца keeper_at=null; не назначай героя и NPC одновременно.
+  Для предмета без физического владельца keeper_at=null; не назначай героя и NPC одновременно.
+  Отдельно responsible_at — слот явно согласованного ответственного, в том числе за груз
+  в другом помещении. Эта обязанность не означает, что он держит предмет.
+- При исправлении стартового предмета ставь explicit_correction=true и передавай
+  starter_items целиком в прежнем порядке: меняй существующий слот, не добавляй копию.
+  Для удаления помечай прежний слот present_at_start=false.
 - Не записывай слухи о вещах, будущее возможное сокровище, обычный декор,
   предположения, ненайденные предметы или объекты лишь из целей персонажа.
 - При отсутствии подтверждённых предметов ставь starter_items=[]; не создавай
@@ -576,8 +583,12 @@ class SessionZeroInterviewService:
                     continue
                 old_value = getattr(target_section, field_name)
                 if isinstance(old_value, list) and isinstance(new_value, list):
-                    if field_name == "starter_npcs" and explicit_correction:
-                        setattr(target_section, field_name, list(new_value))
+                    if field_name == "starter_npcs":
+                        setattr(target_section, field_name, merge_starter_roster(
+                            old_value, new_value, explicit_correction=explicit_correction))
+                        continue
+                    if field_name == "starter_items" and explicit_correction:
+                        setattr(target_section, field_name, correct_starter_items(old_value, new_value))
                         continue
                     combined = list(old_value)
                     for item in new_value:
@@ -592,7 +603,6 @@ class SessionZeroInterviewService:
                 ):
                     continue
                 setattr(target_section, field_name, new_value)
-        merged.world.starter_npcs = reconcile_starter_npcs(merged.world.starter_npcs)
         return cls._normalize_world_draft_fields(merged)
 
     @classmethod

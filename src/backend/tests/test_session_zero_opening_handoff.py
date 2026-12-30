@@ -193,5 +193,6 @@ async def test_opening_falls_back_to_persisted_scene_when_narrator_is_unavailabl
     )
     assert opening.scene_id == completion.scene.id
     assert "окраина города Эшфорд" in opening.content
-    assert "Посреди ночи в шатре директора появились странные гости" in opening.content
+    assert "странные гости" not in opening.content  # no such participants were materialized
+    assert "Рядом нет других участников сцены." in opening.content
     assert "Начинаем" not in opening.content

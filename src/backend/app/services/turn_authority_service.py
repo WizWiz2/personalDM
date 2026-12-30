@@ -10,7 +10,7 @@ from app.models.truth_engine import CLOSED_THREAD_STATUSES
 from app.db.repositories.campaign_repo import CampaignRepository
 from app.db.repositories.campaign_setup_repo import CampaignSetupRepository
 from app.db.repositories.entity_repo import EntityRepository
-from app.models.turn_authority import ExistingNpcArrival, PlannedWorldMove, TurnAuthority
+from app.models.turn_authority import CastPerson, ExistingNpcArrival, PlannedWorldMove, TurnAuthority
 from app.db.tables import Entity, Location
 from app.services.entity_identity import identity_key
 from app.services.scene_state_service import SceneStateService
@@ -222,7 +222,7 @@ class TurnAuthorityService:
         if actor and actor.id == campaign.player_character_id:
             actor = None
             effective_actor_id = None
-        if actor and target_state and identity_key(actor.canonical_name) not in present_keys:
+        if actor and target_state and actor.id not in target_state.participant_ids:
             actor = None
             effective_actor_id = None
 
@@ -279,7 +279,8 @@ class TurnAuthorityService:
         if world_move and world_move.kind == "arrival" and world_move.actor_id:
             # The thread's own person (e.g. the one sent for) is who the world brings here.
             arriving = await self._session.get(Entity, str(world_move.actor_id))
-            if arriving and arriving.canonical_name not in present_names:
+            if (arriving and world_move.actor_id not in getattr(target_state, "participant_ids", ())
+                    and not any(a.entity_id == world_move.actor_id for a in npc_resolution.existing_arrivals)):
                 npc_resolution.existing_arrivals.append(ExistingNpcArrival(
                     entity_id=world_move.actor_id, canonical_name=arriving.canonical_name,
                     reason=world_move.source[:500]))
@@ -347,7 +348,15 @@ class TurnAuthorityService:
             }
 
         current_location_id = str(target_state.location_id) if target_state and target_state.location_id else None
+        ids = set(getattr(target_state, "participant_ids", ()))
+        ids.update(a.entity_id for a in npc_resolution.existing_arrivals)
+        if (world_move and world_move.kind == "npc_move" and target_state
+                and world_move.destination_location_id == target_state.location_id):
+            ids.add(world_move.actor_id)
+        cast = [CastPerson.from_entity(e, before_departure=e.id not in ids)
+                for e in all_characters if e.id in ids or e.id in departure_cast]
         authority = TurnAuthority(
+            physical_cast=cast if target_state else None,
             place_frame=await self._place_frame(campaign_id, current_location_id),
             campaign_id=campaign_id,
             trigger_turn_id=trigger_turn_id,
@@ -471,11 +480,17 @@ class TurnAuthorityService:
             owner_name = owner.canonical_name if owner else None
         else:
             owner_name = (npc_resolution.addressee or sole) if addressed else None
-            owner = next(
-                (entity for entity in all_characters
-                 if owner_name and identity_key(entity.canonical_name) == identity_key(owner_name)),
-                None,
-            )
+            matching = [entity for entity in all_characters
+                        if owner_name and entity.id in ids and entity.id != campaign.player_character_id
+                        and identity_key(entity.canonical_name) == identity_key(owner_name)]
+            owner = matching[0] if len(matching) == 1 else None
+            # A not-yet-materialized introduction can keep its designation; only its actual
+            # materialization grants the ID. An ambiguous/external label grants no beat.
+            if not owner and (matching or not any(
+                owner_name and not npc.offscreen and identity_key(npc.canonical_name) == identity_key(owner_name)
+                for npc in npc_resolution.new_introductions
+            )):
+                owner_name = None
         response = authority.addressed_response if owner_name else None
         if bound_id and (not owner or owner.id != bound_id):
             response = None

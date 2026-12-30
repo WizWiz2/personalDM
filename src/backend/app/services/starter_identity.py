@@ -31,88 +31,39 @@ def names_are_same_identity(left: object, right: object) -> bool:
     return bool(shorter) and longer[: len(shorter)] == shorter
 
 
-def _merge_starter_spec(
-    established: SessionZeroStarterNPC,
-    incoming: SessionZeroStarterNPC,
-) -> SessionZeroStarterNPC:
-    """Refine one starter identity without silently rewriting established details."""
-    payload = established.model_dump(mode="python")
-    established_name = _key(established.name)
-    incoming_name = _key(incoming.name)
-    if incoming_name and (
-        not established_name or len(incoming_name) > len(established_name)
-    ):
-        payload["name"] = incoming.name
-    for field in ("description", "reason"):
-        if not _key(payload.get(field)) and _key(getattr(incoming, field)):
-            payload[field] = getattr(incoming, field)
-    payload["present_at_start"] = bool(
-        established.present_at_start or incoming.present_at_start
-    )
-    return SessionZeroStarterNPC.model_validate(payload)
+class StarterRosterConflict(ValueError):
+    """The submitted snapshot would silently reassign an existing person's slot."""
 
 
-def reconcile_starter_npcs(
-    specs: Iterable[SessionZeroStarterNPC],
+def merge_starter_roster(
+    previous: list[SessionZeroStarterNPC], snapshot: list[SessionZeroStarterNPC], *,
+    explicit_correction: bool,
 ) -> list[SessionZeroStarterNPC]:
-    """Collapse repeated role/name representations of one uniquely identified starter.
-
-    Session Zero tool calls are patches. The control model may alternate a role placeholder and a
-    later explicit name for the same physically-present witness. Reconciliation keeps that identity
-    deterministic without merging two different explicitly named people.
-    """
-    source = [SessionZeroStarterNPC.model_validate(raw) for raw in specs]
-    explicit_names_by_role: dict[str, set[str]] = {}
-    for spec in source:
-        role_key = _key(spec.role)
-        name_key = _key(spec.name)
-        if role_key and name_key:
-            explicit_names_by_role.setdefault(role_key, set()).add(name_key)
-
-    result: list[SessionZeroStarterNPC] = []
-    for spec in source:
-        if spec in result:
+    """Indices are identities. Never dedupe people or reindex custody references by label."""
+    result = list(previous)
+    for index, update in enumerate(snapshot):
+        if index == len(result):
+            result.append(update)
             continue
-
-        name_key = _key(spec.name)
-        role_key = _key(spec.role)
-        same_name = [
-            index
-            for index, existing in enumerate(result)
-            if name_key and names_are_same_identity(existing.name, spec.name)
-        ]
-        if len(same_name) == 1:
-            target = same_name[0]
-            result[target] = _merge_starter_spec(result[target], spec)
-            continue
-
-        role_names = explicit_names_by_role.get(role_key, set())
-        if len(role_names) == 1:
-            only_name = next(iter(role_names))
-            named_same_role = [
-                index
-                for index, existing in enumerate(result)
-                if _key(existing.role) == role_key and _key(existing.name) == only_name
-            ]
-            unnamed_same_role = [
-                index
-                for index, existing in enumerate(result)
-                if _key(existing.role) == role_key and not _key(existing.name)
-            ]
-
-            if name_key == only_name and len(unnamed_same_role) == 1:
-                target = unnamed_same_role[0]
-                result[target] = _merge_starter_spec(result[target], spec)
-                continue
-            if not name_key and len(named_same_role) == 1:
-                target = named_same_role[0]
-                result[target] = _merge_starter_spec(result[target], spec)
-                continue
-
-        result.append(spec)
-
+        old = result[index]
+        changes = update.model_dump(exclude_unset=True)
+        if not explicit_correction:
+            if (_key(update.role) != _key(old.role)
+                    or (old.name and update.name and _key(update.name) != _key(old.name))):
+                raise StarterRosterConflict(
+                    f"Уточни состав первой сцены: «{old.name or old.role}» ({old.role}) и "
+                    f"«{update.name or update.role}» ({update.role}) — это два разных человека "
+                    "или нужно исправить запись об одном?")
+            changes = {key: value for key, value in changes.items()
+                       if value is not None and getattr(old, key) is None}
+            if not old.name and update.name and update.name_kind == "personal":
+                changes["name_kind"] = "personal"
+        result[index] = SessionZeroStarterNPC.model_validate(old.model_dump() | changes)
+    if explicit_correction:
+        # Never shift slots which may already have custody/deadline references.
+        for index in range(len(snapshot), len(result)):
+            result[index] = result[index].model_copy(update={"present_at_start": False})
     return result
-
 
 
 def apply_established_starter_names(
@@ -186,6 +137,7 @@ __all__ = [
     "names_are_same_identity",
     "apply_established_starter_names",
     "present_character_names",
-    "reconcile_starter_npcs",
+    "merge_starter_roster",
+    "StarterRosterConflict",
     "sanitize_existing_present_npc_introductions",
 ]

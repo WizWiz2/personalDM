@@ -6,7 +6,33 @@ from typing import Literal
 from pydantic import BaseModel, Field, model_validator
 
 from app.models.turn import ChatMessage
-from app.models.session_zero_interview import LocationLabel, SessionZeroWorldDraft, StarterSlot
+from app.models.session_zero_interview import LocationLabel, SessionZeroStarterItem, SessionZeroWorldDraft, StarterSlot
+
+
+class OpeningAgreementConflict(ValueError):
+    """A semantic conflict in the opening agreement, not a transport failure."""
+
+
+def correct_starter_items(
+    previous: list[SessionZeroStarterItem], snapshot: list[SessionZeroStarterItem],
+) -> list[SessionZeroStarterItem]:
+    """Correct physical item slots, never append a second copy of an edited item."""
+    if len(snapshot) < len(previous):
+        raise OpeningAgreementConflict(
+            "Уточни, какие стартовые предметы остаются. Чтобы убрать предмет, его прежний "
+            "слот нужно сохранить как отсутствующий, не сдвигая остальные.")
+    result = []
+    for slot, item in enumerate(snapshot):
+        if slot >= len(previous):
+            result.append(item)
+            continue
+        old = previous[slot].model_dump()
+        changes = item.model_dump(exclude_unset=True)
+        carriers = {"held_by_player", "held_by_npc", "keeper_at"}
+        if any(changes.get(key) is not None and changes[key] is not False for key in carriers):
+            old.update({"held_by_player": False, "held_by_npc": None, "keeper_at": None})
+        result.append(SessionZeroStarterItem.model_validate(old | changes))
+    return result
 
 
 def freeze_opening_world(world: SessionZeroWorldDraft) -> SessionZeroWorldDraft:
@@ -15,29 +41,37 @@ def freeze_opening_world(world: SessionZeroWorldDraft) -> SessionZeroWorldDraft:
     for item in items:
         if not item.present_at_start:
             continue
-        if item.keeper_at is not None and (
-            not world.starter_presence_confirmed
-            or item.keeper_at >= len(world.starter_npcs)
-            or not world.starter_npcs[item.keeper_at].present_at_start
-        ):
-            raise ValueError("Item keeper must select a confirmed, present starter NPC")
+        for index in (item.keeper_at, item.responsible_at):
+            if index is not None and (
+                not world.starter_presence_confirmed or index >= len(world.starter_npcs)
+                or not world.starter_npcs[index].present_at_start
+            ):
+                raise OpeningAgreementConflict(
+                    f"Для «{item.canonical_name}» неясно, кто именно из стартовых персонажей "
+                    "держит предмет или отвечает за него. Уточни человека и его роль.")
         if item.location_at is not None and (
             item.location_at >= len(world.starter_locations) or item.held_by_player or item.held_by_npc
             or item.keeper_at is not None
         ):
-            raise ValueError("Remote item must select an established location and not a present holder")
+            raise OpeningAgreementConflict(
+                f"Не удалось согласовать место предмета «{item.canonical_name}». Где он физически "
+                "находится и кто лишь отвечает за его сохранность, не держа его при себе?")
         if item.dispatch_at is not None and (
             item.dispatch_at >= len(world.scheduled_deadlines) or item.held_by_player
         ):
-            raise ValueError("Item dispatch requires an existing deadline and non-player custody")
+            raise OpeningAgreementConflict(
+                f"Уточни, при каком событии и из какого места передают «{item.canonical_name}».")
     assigned = set()
     for deadline_index, deadline in enumerate(world.scheduled_deadlines):
         for slot in deadline.dispatch_items:
             if slot >= len(items) or not items[slot].present_at_start:
-                raise ValueError("Deadline dispatch must select an established starter item slot")
+                raise OpeningAgreementConflict(
+                    "Какой из стартовых предметов должен быть передан и при каком событии?")
             item = items[slot]
             if slot in assigned or item.held_by_player or item.dispatch_at not in (None, deadline_index):
-                raise ValueError("Conflicting startup dispatch or player custody")
+                raise OpeningAgreementConflict(
+                    f"Для «{item.canonical_name}» указаны несовместимые условия выдачи. "
+                    "Где предмет на старте и какое событие запускает выдачу?")
             assigned.add(slot)
             item.dispatch_at = deadline_index
     return world.model_copy(update={"starter_items": items})
@@ -64,8 +98,11 @@ async def reconcile_starter_item_custody(router, provider, selection, draft, mes
         item_index: Literal[indices]
         holder: Literal["player", "npc", "unowned"] = Field(description=(
             "player: the hero carries it (on the body, worn, in a bag or pocket, in hand); "
-            "npc: a present starter NPC holds or controls it; unowned: nobody keeps it."))
+            "npc: a present NPC carries it or has immediate physical control; unowned: no physical holder."))
         npc_index: Literal[holders] | None if holders else type(None)
+        responsible_at: Literal[holders] | None if holders else type(None) = Field(default=None,
+            description="Slot accountable for safekeeping, if explicitly agreed. Independent "
+                        "from the physical holder and remote location; not the dispatch keeper.")
         location_at: StarterSlot | None = Field(description=(
             "Zero-based slot in existing locations followed by new_locations. Null for the hero's "
             "scene or carried by a present person. Never turn a shelf or container into a room."))
@@ -92,13 +129,14 @@ async def reconcile_starter_item_custody(router, provider, selection, draft, mes
     data = await router.generate_json(provider, selection, [
         ChatMessage(role="system", content=(
             "Bind the custody of EACH physically present opening item to the session-zero "
-            "agreements. Player statements override a conflicting draft. Holding, storing, "
-            "guarding or controlling access is custody even when the item hangs on a board "
+            "agreements. Player statements override a conflicting draft. Holding or personally "
+            "controlling an item in reach is custody even when the item hangs on a board "
             "or lies on furniture. Placement is not proof of being ownerless. Select the "
             "existing present NPC's index, never invent a keeper or infer ownership merely "
             "from a profession. Choose for every item; unowned only when the agreed item is "
-            "actually without a keeper. Select the remote place by location_at (null = opening); "
-            "an NPC responsible for a distant cargo is not physically carrying it. For unowned "
+            "not on a person or under their immediate physical control. Choose holder=unowned "
+            "and location_at for cargo stored in another room. Set responsible_at separately "
+            "for an explicitly accountable NPC; this does not move them or the item. For unowned "
             "items in a new established room append it once to new_locations and use its slot. "
             "dispatch_at: select a scheduled deadline index ONLY if this exact opening item "
             "is to be handed outside the mapped world to an external party at that deadline. "
@@ -124,9 +162,10 @@ async def reconcile_starter_item_custody(router, provider, selection, draft, mes
         item.location_at = binding.location_at
         item.held_by_player = binding.holder == "player"
         item.keeper_at = binding.npc_index if binding.holder == "npc" else None
+        item.responsible_at = binding.responsible_at
         item.held_by_npc = None
     locations = [*getattr(draft.world, "starter_locations", []), *bindings.new_locations]
     if len(locations) > 6:
-        raise ValueError("Opening location catalog exceeds its six slots")
+        raise OpeningAgreementConflict("Какие шесть или меньше удалённых мест важны для стартовых предметов?")
     return draft.model_copy(update={"world": draft.world.model_copy(
         update={"starter_items": updated, "starter_locations": locations})})

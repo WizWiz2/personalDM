@@ -237,6 +237,7 @@ async def test_an_offscreen_person_is_placed_at_a_root_place(db_session):
         assert not frame.get("allowed_new_npcs")
         assert sought.canonical_name in frame["known_absent_characters"]
     finding = findings_model(authority, "Прохор Белов садится у окна.").model_validate({
+        "physical_people": [{"sentence": "S0", "cast_ref": None}],
         "violations": [{"sentence": "S0", "violation_type": "absent_character",
                         "known_absent_name": sought.canonical_name}],
     })

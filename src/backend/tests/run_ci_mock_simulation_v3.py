@@ -375,13 +375,26 @@ def _semantic_plan_review() -> str:
 
 def _authority_verdict(prompt: str) -> str:
     CALLS["authority_validator"] += 1
+    fields = {"violations": [], "names_given": []}
     if "[TURN FACTS]\n" in prompt and "[CANDIDATE NARRATION]\n" in prompt:
         encoded, candidate = prompt.split("[TURN FACTS]\n", 1)[1].split("\n\n[CANDIDATE NARRATION]\n", 1)
-        states = json.loads(encoded).get("item_states", [])
+        facts = json.loads(encoded.split("\n\n[VERIFIED PREFIX]", 1)[0])
+        states = facts.get("item_states", [])
+        if "physical_cast" in facts:
+            # The transport owns these two fixed mock surfaces, not arbitrary external prose.
+            surface = candidate.split("\n\n[SENTENCE ANCHORS]", 1)[0].strip()
+            if surface.startswith("ДМ подтверждает конкретное последствие хода "):
+                fields["physical_people"] = []  # the group, no individuated person
+            elif surface.startswith("— Я лично видел след номер "):
+                owner = (facts.get("beat_owner") or {}).get("id")
+                ref = next((k for k, v in facts["physical_cast"].items() if v["id"] == owner), None)
+                fields["physical_people"] = [{"sentence": "S0", "cast_ref": ref}]
+            else:
+                raise AssertionError("Mock cast auditor does not support uncontrolled prose")
         # Keep the controlled mock's existing refusal to certify positional prose.
         if any(state["name"].casefold() in candidate.casefold() for state in states):
             raise AssertionError("Mock inventory auditor does not support positional prose")
-    return json.dumps({"violations": [], "names_given": []})
+    return json.dumps(fields)
 
 
 def _dispatch_json(prompt: str, response_model=None) -> str:

@@ -16,6 +16,21 @@ from app.models.session_zero import NARRATIVE_PERSON, NarrativePerson
 LocalNpcRef = Literal["newcomer", "npc:1", "npc:2", "npc:3", "npc:4"]
 
 
+class CastPerson(BaseModel):
+    """A materialized physical participant. Names and roles are attributes, not identity keys."""
+    id: UUID
+    name: str
+    role: str | None = None
+    aliases: list[str] = Field(default_factory=list)
+    before_departure: bool = False
+
+    @classmethod
+    def from_entity(cls, entity, *, before_departure=False):
+        fields = getattr(entity, "custom_fields", None) or {}
+        return cls(id=entity.id, name=entity.canonical_name, role=fields.get("role"),
+                   aliases=getattr(entity, "aliases", None) or [], before_departure=before_departure)
+
+
 class PlannedNpcIntroduction(BaseModel):
     """One previously unknown NPC that this turn is allowed to introduce."""
 
@@ -285,6 +300,7 @@ class TurnAuthority(BaseModel):
     place_frame: dict = Field(default_factory=dict)
     scene_time: str | None = None
 
+    physical_cast: list[CastPerson] | None = None  # Absent on historical name-only contracts.
     present_character_names: list[str] = Field(default_factory=list)
     character_aliases: dict[str, list[str]] = Field(default_factory=dict)
     known_absent_character_names: list[str] = Field(default_factory=list)
@@ -595,6 +611,10 @@ class TurnAuthority(BaseModel):
             )
         )
 
+    def cast_catalog(self) -> dict[str, dict]:
+        return {f"C{i}": member.model_dump(mode="json", exclude_defaults=True)
+                for i, member in enumerate(self.physical_cast or [])}
+
     def validator_payload(self) -> dict:
         """Typed facts the four bans are judged against, and nothing else."""
         return {
@@ -602,6 +622,7 @@ class TurnAuthority(BaseModel):
                if self.information_results else {}),
             "player_character": self.player_character_name,
             "player_input": self.player_input,
+            **({"physical_cast": self.cast_catalog()} if self.physical_cast is not None else {}),
             "present_characters": self.present_character_names,
             "allowed_new_npcs": [
                 {"canonical_name": item.canonical_name, "role": item.role}

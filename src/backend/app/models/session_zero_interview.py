@@ -78,6 +78,8 @@ class SessionZeroStarterItem(BaseModel):
     initial_placement: str | None = Field(default=None, max_length=300)
     dispatch_at: int | None = Field(default=None, ge=0, le=3)
     held_by_player: bool = False
+    responsible_at: StarterSlot | None = Field(default=None, description=(
+        "Present NPC slot explicitly accountable for this item, not necessarily its physical holder."))
     keeper_at: StarterSlot | None = Field(default=None, description=(
         "Index of the physically present holder in starter_npcs. Use this instead of a name."))
     held_by_npc: str | None = Field(
@@ -172,7 +174,8 @@ class SessionZeroWorldPatch(BaseModel):
     starting_day_part: Literal["dawn", "morning", "day", "evening", "night"] | None = None
     scheduled_deadlines: list[SessionZeroDeadline] | None = None
     starting_scene_title: str | None = None
-    starter_npcs: list[SessionZeroStarterNPC] | None = None
+    starter_npcs: list[SessionZeroStarterNPC] | None = Field(default=None, max_length=6, description=(
+        "Full cast in stable slot order. Append new people; keep separate homonyms; mark absences in place."))
     starter_presence_confirmed: bool | None = None
     starter_locations: list[LocationLabel] | None = Field(default=None, max_length=6)
     starter_items: list[SessionZeroStarterItem] | None = None

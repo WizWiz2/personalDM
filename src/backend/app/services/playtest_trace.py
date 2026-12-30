@@ -54,6 +54,21 @@ def _repair_preservation_ratio(audit: dict | None) -> float | None:
     return round(SequenceMatcher(None, draft, final).ratio(), 3)
 
 
+def _opening_audit(telemetry: dict, final_text: str) -> dict | None:
+    # Openings have no triggering player turn; their checks are persisted directly on the turn.
+    recorded = telemetry.get("opening_validation") or {}
+    attempts = [{**entry["validation"], "candidate_text": entry.get("candidate_text"),
+                 "telemetry": entry.get("validator_telemetry")}
+                for entry in recorded.get("attempts", []) if entry.get("validation")]
+    if not attempts:
+        return None
+    return {"source": "session_zero_opening", "status": recorded.get("status"), "attempts": attempts,
+            "draft_text": telemetry.get("opening_raw_draft"), "final_text": final_text,
+            "repair_attempts": len(attempts) - 1,
+            "violation_count": sum(v.get("severity", "error") == "error"
+                                   for a in attempts for v in a.get("violations", []))}
+
+
 def _quality_classification(
     audit: dict | None,
     publication_mode: str,
@@ -420,6 +435,11 @@ class PlaytestTraceService:
             )
         if validation_audit is None and audit_runs:
             validation_audit = audit_runs[-1]
+
+        if context.get("session_zero_opening") and not validation_audit:
+            validation_audit = _opening_audit(provider, assistant_text)
+            narration_validation = {"status": (validation_audit or {}).get("status") or
+                                    ("safe_fallback" if provider.get("opening_fallback") else "unknown")}
 
         publication_mode = str(
             protocol.get("validator_status")

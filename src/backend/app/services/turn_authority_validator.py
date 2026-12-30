@@ -57,7 +57,7 @@ def _quotation_sources(authority: TurnAuthority) -> dict[str, str]:
     return sources
 
 
-def findings_model(authority: TurnAuthority, candidate_text: str) -> type[BaseModel]:
+def findings_model(authority: TurnAuthority, candidate_text: str, *, has_prefix: bool = False) -> type[BaseModel]:
     """A violation is a prose ban and the anchor of the sentence committing it; a cast member's
     identity is a fact too, so every personal name the prose gives is bound to its cast name."""
     absent = tuple(authority.known_absent_character_names)
@@ -111,8 +111,20 @@ def findings_model(authority: TurnAuthority, candidate_text: str) -> type[BaseMo
                 "Only the item leaves via this completed receipt. Any character crossing "
                 "a location boundary still needs a separate sentence anchor."))),
         )
+    physical = {}
+    if authority.physical_cast is not None:
+        keys = tuple(authority.cast_catalog())
+        person = create_model(
+            "PhysicalPerson", __config__=ConfigDict(extra="forbid"),
+            sentence=(Literal[(*sentences, "prefix")] if has_prefix else Literal[sentences], ...),
+            cast_ref=((Literal[keys] | None) if keys else type(None), ...),
+        )
+        physical["physical_people"] = (list[person], Field(description=(
+            "One row per DISTINCT individuated person physically depicted, even if silent. "
+            "The exact member of physical_cast with matching role, or null when unlisted. "
+            "Never bind two different people to one cast member. Exclude mentions and anonymous crowds.")))
     return create_model(
-        "NarrationFindings", __base__=NarrationFindings,
+        "NarrationFindings", __base__=NarrationFindings, **physical,
         violations=(list[found], Field(default_factory=list, max_length=12)),
         canon_conflicts=(list[conflict], Field(default_factory=list, max_length=12 if refs else 0)),
         non_story_sentences=(list[Literal[sentences]], Field(default_factory=list, max_length=12)),
@@ -248,6 +260,12 @@ The typed facts define positions, custody and movement. Report ONLY these bans:
    observed_elsewhere permits a sighting at the specified distant place only.
    A before_departure answer by a person in present_before_departure belongs to the original
    location, before the trip. It does not place the speaker at the destination.
+   physical_cast overrides prose profiles, summaries and shared names. For physical_people bind
+   each DISTINCT physically depicted person to one matching cast identity, or null. Silent named
+   people count. Count repeated mentions of one person once. Different people sharing names count
+   separately. Use prefix only for people depicted exclusively in the supplied prefix; use a
+   candidate sentence anchor otherwise. Anonymous crowds and reported or distant people are not here.
+   Before-departure participants are authorized at departure, not at destination.
    MENTIONING someone who is not here is allowed: names in dialogue, memories, rumours, elsewhere.
    Set known_absent_name to the exact known_absent_characters entry when it is one, else null.
 2. canon_conflict: prose denies or overwrites a canon entry (F facts, N notes, E facts this turn
@@ -331,7 +349,7 @@ Do not flag them for wording alone. Leave both lists empty when neither issue ap
         if not candidate_text.strip():
             raise NarrationValidationError("Narrator returned empty prose")
         with local_span("validation.prepare"):
-            wire = findings_model(authority, candidate_text)
+            wire = findings_model(authority, candidate_text, has_prefix=bool(context_prefix.strip()))
             messages = [
                 ChatMessage(role="system", content=self.SYSTEM_PROMPT),
                 ChatMessage(role="user", content=(
@@ -368,6 +386,23 @@ Do not flag them for wording alone. Leave both lists empty when neither issue ap
         # Speech spans are read over the whole published text: a quote may open in the prefix.
         whole = prefix + candidate_text
         result = four_bans_only(result, authority, whole)
+        people = data.get("physical_people") or []
+        anchors = candidate_sentences(candidate_text)
+        used = {p["cast_ref"] for p in people if p["sentence"] == "prefix"}
+        errors = []
+        for person in people:
+            anchor, ref = person["sentence"], person["cast_ref"]
+            if anchor == "prefix":
+                continue  # Already shown: never reject or retract the verified prefix.
+            if ref is None or ref in used:
+                errors.append(NarrationViolation(
+                    violation_type="absent_character", evidence=anchors[anchor],
+                    correction="Оставь только индивидуальных участников с подтверждёнными ролями.",
+                ))
+            used.add(ref)
+        if errors:
+            result = NarrationValidationResult(verdict="repair_required",
+                                               violations=[*errors, *result.violations][:12])
         if not data.get("non_story_sentences"):
             return result
         sentences = candidate_sentences(candidate_text)

@@ -1,3 +1,4 @@
+import json
 from datetime import UTC, datetime
 from uuid import uuid4
 
@@ -74,7 +75,9 @@ class FakeControlRouter:
             }
         if isinstance(response_model, type) and issubclass(response_model, NarrationFindings):
             self.narration_validation_calls += 1
-            return {"verdict": "pass", "summary": "Дежурный введён типизированно.", "violations": []}
+            frame = json.loads(messages[1].content.split("[TURN FACTS]\n", 1)[1].split("\n\n", 1)[0])
+            return {"physical_people": [{"sentence": "S0", "cast_ref": k} for k, p in frame["physical_cast"].items()
+                                         if p["name"] in {"Рэт", "Ночной дежурный"}]}
         raise AssertionError(response_model)
 
 
@@ -242,6 +245,10 @@ async def test_planner_authority_validator_and_materializer_share_one_new_npc_co
     assert authority.allowed_new_npcs[0].temporary_name is True
     assert "Шептун" in authority.known_absent_character_names
 
+    materialized = await TurnOutcomeMaterializer(db_session).materialize(
+        authority,
+        source_turn_id=uuid4(),
+    )
     validator_selection = RoleModelSelection(
         role=ModelRole.NARRATION_VALIDATOR,
         config=selection.config,
@@ -260,10 +267,6 @@ async def test_planner_authority_validator_and_materializer_share_one_new_npc_co
     # One validator call per narration: no second semantic re-review.
     assert router.narration_validation_calls == 1
 
-    materialized = await TurnOutcomeMaterializer(db_session).materialize(
-        authority,
-        source_turn_id=uuid4(),
-    )
     assert len(materialized.introduced_character_ids) == 1
     introduced_id = materialized.introduced_character_ids[0]
     introduced = await EntityRepository(db_session).get_character(introduced_id)
